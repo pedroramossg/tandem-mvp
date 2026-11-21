@@ -9,6 +9,7 @@
     "test": "vitest run",
     "worker": "tsx src/worker/index.ts",
     "migrate": "tsx src/lib/db/migrate.ts",
+    "optimize:apollo": "node scripts/optimize-apollo.mjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

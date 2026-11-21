@@ -1,0 +1,132 @@
+{
+  "waving": {
+    "webp": "/apollo/waving.webp",
+    "staticWebp": "/apollo/waving.webp",
+    "avif": "/apollo/waving.avif",
+    "animated": false,
+    "width": 384,
+    "height": 384,
+    "bytes": {
+      "webp": 21576,
+      "staticWebp": 21576,
+      "avif": 15438
+    }
+  },
+  "laugh_wave": {
+    "webp": "/apollo/laugh_wave.webp",
+    "staticWebp": "/apollo/laugh_wave.static.webp",
+    "avif": "/apollo/laugh_wave.avif",
+    "animated": true,
+    "width": 384,
+    "height": 384,
+    "bytes": {
+      "webp": 202030,
+      "staticWebp": 18190,
+      "avif": 15501
+    }
+  },
+  "idle": {
+    "webp": "/apollo/idle.webp",
+    "staticWebp": "/apollo/idle.webp",
+    "avif": "/apollo/idle.avif",
+    "animated": false,
+    "width": 384,
+    "height": 384,
+    "bytes": {
+      "webp": 16712,
+      "staticWebp": 16712,
+      "avif": 13774
+    }
+  },
+  "blink": {
+    "webp": "/apollo/blink.webp",
+    "staticWebp": "/apollo/blink.static.webp",
+    "avif": "/apollo/blink.avif",
+    "animated": true,
+    "width": 384,
+    "height": 384,
+    "bytes": {
+      "webp": 208714,
+      "staticWebp": 16712,
+      "avif": 13774
+    }
+  },
+  "fire": {
+    "webp": "/apollo/fire.webp",
+    "staticWebp": "/apollo/fire.static.webp",
+    "avif": "/apollo/fire.avif",
+    "animated": true,
+    "width": 384,
+    "height": 384,
+    "bytes": {
+      "webp": 205380,
+      "staticWebp": 19602,
+      "avif": 16793
+    }
+  },
+  "flex": {
+    "webp": "/apollo/flex.webp",
+    "staticWebp": "/apollo/flex.static.webp",
+    "avif": "/apollo/flex.avif",
+    "animated": true,
+    "width": 384,
+    "height": 384,
+    "bytes": {
+      "webp": 208226,
+      "staticWebp": 18906,
+      "avif": 15794
+    }
+  },
+  "strong": {
+    "webp": "/apollo/strong.webp",
+    "staticWebp": "/apollo/strong.webp",
+    "avif": "/apollo/strong.avif",
+    "animated": false,
+    "width": 384,
+    "height": 384,
+    "bytes": {
+      "webp": 22016,
+      "staticWebp": 22016,
+      "avif": 15410
+    }
+  },
+  "sad": {
+    "webp": "/apollo/sad.webp",
+    "staticWebp": "/apollo/sad.webp",
+    "avif": "/apollo/sad.avif",
+    "animated": false,
+    "width": 384,
+    "height": 384,
+    "bytes": {
+      "webp": 18288,
+      "staticWebp": 18288,
+      "avif": 13039
+    }
+  },
+  "cry": {
+    "webp": "/apollo/cry.webp",
+    "staticWebp": "/apollo/cry.static.webp",
+    "avif": "/apollo/cry.avif",
+    "animated": true,
+    "width": 384,
+    "height": 384,
+    "bytes": {
+      "webp": 213958,
+      "staticWebp": 15782,
+      "avif": 13265
+    }
+  },
+  "frozen": {
+    "webp": "/apollo/frozen.webp",
+    "staticWebp": "/apollo/frozen.static.webp",
+    "avif": "/apollo/frozen.avif",
+    "animated": true,
+    "width": 384,
+    "height": 384,
+    "bytes": {
+      "webp": 213562,
+      "staticWebp": 22912,
+      "avif": 20708
+    }
+  }
+}
