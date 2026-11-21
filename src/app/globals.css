@@ -1,64 +1,5 @@
 @import "tailwindcss";
-
-:root {
-  color-scheme: light dark;
-
-  /* Light Mode (Cal AI Crisp Surfaces) */
-  --bg-canvas: #F7F7F9;
-  --surface-1: #FFFFFF;
-  --surface-2: #FFFFFF;
-  --surface-3: #EFEFF4;
-  --surface-glass: rgba(255, 255, 255, 0.78);
-  --border-hairline: rgba(0, 0, 0, 0.08);
-  --text-primary: #111114;
-  --text-secondary: #5C5C66;
-  --text-muted: rgba(17, 17, 20, 0.48);
-
-  /* Iridescent Milestone Gradients */
-  --grad-01: linear-gradient(135deg, #E2C9FF 0%, #8CFFDD 100%);
-  --grad-02: linear-gradient(135deg, #A9CBFF 0%, #B39AFF 100%);
-  --grad-03: linear-gradient(135deg, #C4FF9C 0%, #9EF9FF 100%);
-  --grad-04: linear-gradient(135deg, #EDC9F2 0%, #EDFF4A 100%);
-  --grad-05: linear-gradient(135deg, #ECBBFF 0%, #FFD6AA 100%);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    /* Dark Mode (Opal Pure Obsidian) */
-    --bg-canvas: #000000;
-    --surface-1: #0D0D0F;
-    --surface-2: #141416;
-    --surface-3: #1C1C1E;
-    --surface-glass: rgba(20, 20, 22, 0.78);
-    --border-hairline: rgba(255, 255, 255, 0.10);
-    --text-primary: #FFFFFF;
-    --text-secondary: #BCBBC0;
-    --text-muted: rgba(255, 255, 255, 0.45);
-  }
-}
-
-@media (prefers-reduced-transparency: reduce) {
-  :root {
-    --surface-glass: var(--surface-2);
-  }
-}
-
-@media (prefers-contrast: more) {
-  :root {
-    --border-hairline: rgba(128, 128, 140, 0.45);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-    scroll-behavior: auto !important;
-  }
-}
+@import "../styles/tokens.css";
 
 html,
 body {
@@ -67,9 +8,63 @@ body {
   font-family: var(--font-jakarta), var(--font-inter), -apple-system, BlinkMacSystemFont, sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
 }
 
 .font-lcd {
   font-family: var(--font-mono), ui-monospace, SFMono-Regular, monospace;
   font-variant-numeric: tabular-nums;
+}
+
+.glass-surface {
+  background: var(--surface-glass);
+  backdrop-filter: blur(24px) saturate(140%);
+  -webkit-backdrop-filter: blur(24px) saturate(140%);
+}
+
+.ambient-rule-card {
+  background-color: var(--surface-2);
+  background-image: var(--ambient-card-glow);
+  border: 1px solid var(--border-hairline);
+  border-radius: 24px;
+}
+
+.pressable-touch {
+  transition: transform 140ms var(--ease-out), opacity 140ms var(--ease-out);
+  touch-action: manipulation;
+}
+
+.pressable-touch:active {
+  transform: scale(0.97);
+}
+
+.opal-blurred-past {
+  color: var(--text-muted);
+  filter: blur(2px);
+}
+
+.opal-blurred-answer {
+  color: var(--accent-mint-text);
+  filter: blur(0.4px);
+}
+
+.opal-bottom-lit-pill {
+  position: relative;
+  overflow: hidden;
+  background: var(--bottom-lit-bg);
+  color: var(--bottom-lit-fg);
+  border: 1px solid var(--border-hairline-strong);
+}
+
+.opal-bottom-lit-pill::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: var(--caustic-bottom);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent-mint-text);
+  outline-offset: 2px;
 }
