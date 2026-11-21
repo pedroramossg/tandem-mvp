@@ -236,17 +236,24 @@ export async function GET(req: NextRequest) {
       query<TodayMealLogRow>(
         `
         SELECT
-          id,
-          slot_id,
-          option_id,
-          custom_title,
-          is_free_meal,
-          photo_url,
-          logged_date::text AS logged_date,
-          created_at
-        FROM meal_logs
-        WHERE user_id = $1 AND logged_date = $2::date
-        ORDER BY created_at ASC
+          ml.id,
+          ml.slot_id,
+          ml.option_id,
+          ml.custom_title,
+          ml.is_free_meal,
+          ml.photo_url,
+          ml.logged_date::text AS logged_date,
+          ml.created_at
+        FROM meal_logs ml
+        LEFT JOIN meal_slots ms ON ms.id = ml.slot_id
+        LEFT JOIN diet_plans dp
+          ON dp.id = ms.plan_id
+         AND dp.user_id = $1
+         AND dp.is_active = true
+        WHERE ml.user_id = $1
+          AND ml.logged_date = $2::date
+          AND (ml.is_free_meal = true OR ml.slot_id IS NULL OR dp.id IS NOT NULL)
+        ORDER BY ml.created_at ASC
         `,
         [auth.userId, dateInfo.localDate]
       ),
@@ -381,7 +388,7 @@ export async function GET(req: NextRequest) {
     const logs = mealLogsRes.rows.map((row) => {
       if (row.is_free_meal) {
         freeMealsToday += 1;
-      } else if (row.slot_id) {
+      } else if (row.slot_id && slotsMap.has(row.slot_id)) {
         distinctLoggedSlotIds.add(row.slot_id);
       }
       return {

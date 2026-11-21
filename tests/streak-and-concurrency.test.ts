@@ -25,6 +25,7 @@ import {
   computeMidnightRolloverState,
   applyConcurrentSafeCheckIn,
   applyAtomicStreakCheckIn,
+  evaluateUserDayCompletion,
   processMidnightRollover,
   computeApolloState,
   getLocalDateInfo,
@@ -293,6 +294,121 @@ describe("Streak Engine & Race Protection", () => {
     expect(res.coupleStreak).toBe(4);
   });
 
+  it("resets stale couple_streak before advancing when a missed-day check-in happens before midnight rollover cron", async () => {
+    const coupleState = {
+      couple_streak: 5,
+      last_both_completed_date: "2026-11-19",
+    };
+    const partnerState = {
+      last_completed_date: "2026-11-19", // missed 2026-11-20!
+      current_streak: 5,
+      partner_timezone: "America/Sao_Paulo",
+    };
+    const callerState = {
+      user_id: USER_A_ID,
+      current_streak: 5,
+      longest_streak: 5,
+      freeze_tokens: 0,
+      last_completed_date: "2026-11-19", // missed 2026-11-20!
+    };
+
+    const refNow = new Date("2026-11-21T12:00:00.000Z");
+
+    const buildTx = (actingUserId: string): QueryableClient =>
+      ({
+        query: vi.fn(async (sql: string, params: unknown[] = []) => {
+          if (sql.includes("FROM couples") && sql.includes("FOR UPDATE")) {
+            return {
+              rows: [
+                {
+                  id: COUPLE_A_ID,
+                  partner_a_id: USER_A_ID,
+                  partner_b_id: USER_B_ID,
+                  couple_streak: coupleState.couple_streak,
+                  last_both_completed_date: coupleState.last_both_completed_date,
+                },
+              ],
+            };
+          }
+          if (sql.includes("FROM user_streaks") && sql.includes("FOR UPDATE")) {
+            return {
+              rows: [
+                actingUserId === USER_A_ID
+                  ? { ...callerState }
+                  : {
+                      user_id: USER_B_ID,
+                      current_streak: partnerState.current_streak,
+                      longest_streak: 5,
+                      freeze_tokens: 0,
+                      last_completed_date: partnerState.last_completed_date,
+                    },
+              ],
+            };
+          }
+          if (sql.includes("UPDATE user_streaks")) {
+            if (actingUserId === USER_A_ID) {
+              callerState.current_streak = Number(params[1]);
+              callerState.last_completed_date = String(params[4]);
+            } else {
+              partnerState.current_streak = Number(params[1]);
+              partnerState.last_completed_date = String(params[4]);
+            }
+            return { rows: [] };
+          }
+          if (sql.includes("LEFT JOIN user_streaks")) {
+            return {
+              rows: [
+                actingUserId === USER_A_ID
+                  ? { ...partnerState }
+                  : {
+                      last_completed_date: callerState.last_completed_date,
+                      current_streak: callerState.current_streak,
+                      partner_timezone: "America/Sao_Paulo",
+                    },
+              ],
+            };
+          }
+          if (sql.includes("UPDATE couples") && sql.includes("couple_streak = 0")) {
+            coupleState.couple_streak = 0;
+            return { rows: [] };
+          }
+          if (sql.includes("UPDATE couples") && sql.includes("couple_streak = 1")) {
+            coupleState.couple_streak = 1;
+            coupleState.last_both_completed_date = String(params[1]);
+            return { rows: [{ couple_streak: 1 }] };
+          }
+          if (sql.includes("UPDATE couples") && sql.includes("couple_streak + 1")) {
+            coupleState.couple_streak += 1;
+            coupleState.last_both_completed_date = String(params[1]);
+            return { rows: [{ couple_streak: coupleState.couple_streak }] };
+          }
+          return { rows: [] };
+        }),
+      }) as unknown as QueryableClient;
+
+    // Partner A checks in on 2026-11-21 before rollover cron -> couple_streak resets to 0
+    const resA = await applyAtomicStreakCheckIn(buildTx(USER_A_ID), {
+      userId: USER_A_ID,
+      coupleId: COUPLE_A_ID,
+      localDate: "2026-11-21",
+      referenceDate: refNow,
+    });
+    expect(resA.currentStreak).toBe(1);
+    expect(resA.coupleStreak).toBe(0);
+    expect(coupleState.couple_streak).toBe(0);
+
+    // Partner B also checks in on 2026-11-21 -> couple_streak becomes 1 (NEVER inflated 5 -> 6)
+    const resB = await applyAtomicStreakCheckIn(buildTx(USER_B_ID), {
+      userId: USER_B_ID,
+      coupleId: COUPLE_A_ID,
+      localDate: "2026-11-21",
+      referenceDate: refNow,
+    });
+    expect(resB.currentStreak).toBe(1);
+    expect(resB.coupleAdvanced).toBe(true);
+    expect(resB.coupleStreak).toBe(1);
+  });
+
   it("handles idempotent midnight rollover cron and protects /api/internal/cron/rollover with CRON_SECRET", async () => {
     // Missing auth -> 401
     const unauthRes = await cronRolloverPost(
@@ -542,6 +658,130 @@ describe("Streak Engine & Race Protection", () => {
       expect.objectContaining({ localDate: expect.any(String) }),
       60
     );
+
+    // Verify GET /api/today ignores meal_logs whose slot_id belongs to an inactive/replaced diet plan
+    vi.clearAllMocks();
+    mockGetCachedJson.mockResolvedValueOnce(null);
+    mockActiveSession();
+    const activeSlotIds = [
+      "a0000000-0000-4000-8000-000000000001",
+      "a0000000-0000-4000-8000-000000000002",
+      "a0000000-0000-4000-8000-000000000003",
+      "a0000000-0000-4000-8000-000000000004",
+      "a0000000-0000-4000-8000-000000000005",
+    ];
+    let todayMealLogsSql = "";
+    mockQuery.mockImplementation(async (sql: string) => {
+      if (sql.includes("FROM users")) {
+        return {
+          rows: [
+            {
+              id: USER_A_ID,
+              display_name: "Pedro",
+              avatar_url: null,
+              timezone: "America/Sao_Paulo",
+              daily_water_goal_ml: 2000,
+              daily_kcal_target: null,
+              onboarding_completed: true,
+            },
+          ],
+        };
+      }
+      if (sql.includes("FROM diet_plans dp")) {
+        return {
+          rows: activeSlotIds.map((slotId, idx) => ({
+            plan_id: "d0000000-0000-4000-8000-000000000001",
+            weekly_free_meals_limit: 1,
+            slot_id: slotId,
+            slot_name: `Refeição ${idx + 1}`,
+            time_hint: null,
+            slot_sort_order: idx,
+            daily_limit: 1,
+            option_id: null,
+            option_title: null,
+            items_json: null,
+            est_calories: null,
+            est_protein_g: null,
+            est_carbs_g: null,
+            est_fat_g: null,
+            option_sort_order: null,
+          })),
+        };
+      }
+      if (sql.includes("FROM meal_logs ml") && sql.includes("ml.slot_id")) {
+        todayMealLogsSql = sql;
+        return {
+          rows: [
+            // 3 active slots + 1 stale slot from an old deactivated plan -> must count 3, NOT 4
+            ...activeSlotIds.slice(0, 3).map((slotId, idx) => ({
+              id: `log-${idx}`,
+              slot_id: slotId,
+              option_id: null,
+              custom_title: null,
+              is_free_meal: false,
+              photo_url: null,
+              logged_date: "2026-11-21",
+              created_at: new Date().toISOString(),
+            })),
+            {
+              id: "log-old-plan",
+              slot_id: "ffffffff-ffff-4fff-8fff-ffffffffffff",
+              option_id: null,
+              custom_title: null,
+              is_free_meal: false,
+              photo_url: null,
+              logged_date: "2026-11-21",
+              created_at: new Date().toISOString(),
+            },
+          ],
+        };
+      }
+      return { rows: [] };
+    });
+
+    const replacedPlanRes = await todayGet(
+      new NextRequest("http://localhost:3000/api/today", {
+        headers: { cookie: makeAuthCookie() },
+      })
+    );
+    expect(replacedPlanRes.status).toBe(200);
+    const replacedPlanBody = await replacedPlanRes.json();
+    expect(todayMealLogsSql).toContain("dp.is_active = true");
+    expect(replacedPlanBody.diet.loggedSlotsCount).toBe(3);
+    expect(replacedPlanBody.completion.mealCompleted).toBe(false);
+
+    // Also verify evaluateUserDayCompletion joins active diet_plans on meal_logs
+    let adherenceMealSql = "";
+    const adherenceClient: QueryableClient = {
+      query: vi.fn(async (sql: string) => {
+        if (sql.includes("FROM diet_plans dp")) {
+          return { rows: [{ weekly_free_meals_limit: 1, total_active_slots: 5 }] };
+        }
+        if (sql.includes("FROM meal_logs ml") && sql.includes("logged_slots")) {
+          adherenceMealSql = sql;
+          return { rows: [{ logged_slots: 3, free_meals_today: 1 }] };
+        }
+        if (sql.includes("FROM meal_logs") && sql.includes("free_meals_week")) {
+          return { rows: [{ free_meals_week: 1 }] };
+        }
+        if (sql.includes("FROM workout_routines")) {
+          return { rows: [{ scheduled_count: 0 }] };
+        }
+        if (sql.includes("FROM workout_sessions")) {
+          return { rows: [{ finished_count: 0 }] };
+        }
+        return { rows: [] };
+      }),
+    } as unknown as QueryableClient;
+
+    const evaluated = await evaluateUserDayCompletion(
+      adherenceClient,
+      USER_A_ID,
+      getLocalDateInfo("America/Sao_Paulo")
+    );
+    expect(adherenceMealSql).toContain("JOIN meal_slots");
+    expect(adherenceMealSql).toContain("dp.is_active = true");
+    expect(evaluated.completed).toBe(true);
   });
 
   it("enforces validation, IDOR protection, idempotency, atomic streak check-in, and cache invalidation on diet & water logs", async () => {

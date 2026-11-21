@@ -415,10 +415,18 @@ export async function evaluateUserDayCompletion(
       }>(
         `
         SELECT
-          COUNT(DISTINCT slot_id) FILTER (WHERE slot_id IS NOT NULL AND is_free_meal = false)::int AS logged_slots,
-          COUNT(*) FILTER (WHERE is_free_meal = true)::int AS free_meals_today
-        FROM meal_logs
-        WHERE user_id = $1 AND logged_date = $2::date
+          COUNT(DISTINCT ml.slot_id) FILTER (
+            WHERE ml.is_free_meal = false
+              AND dp.id IS NOT NULL
+          )::int AS logged_slots,
+          COUNT(*) FILTER (WHERE ml.is_free_meal = true)::int AS free_meals_today
+        FROM meal_logs ml
+        LEFT JOIN meal_slots ms ON ms.id = ml.slot_id
+        LEFT JOIN diet_plans dp
+          ON dp.id = ms.plan_id
+         AND dp.user_id = $1
+         AND dp.is_active = true
+        WHERE ml.user_id = $1 AND ml.logged_date = $2::date
         `,
         [userId, dateInfo.localDate]
       ),
@@ -534,7 +542,12 @@ interface LockedStreakRow {
  */
 export async function applyAtomicStreakCheckIn(
   client: QueryableClient,
-  params: { userId: string; coupleId: string | null; localDate: string }
+  params: {
+    userId: string;
+    coupleId: string | null;
+    localDate: string;
+    referenceDate?: Date;
+  }
 ): Promise<AtomicStreakCheckInResult> {
   let coupleRow: LockedCoupleRow | null = null;
   if (params.coupleId) {
@@ -624,21 +637,28 @@ export async function applyAtomicStreakCheckIn(
   let partnerId: string | null = null;
   let partnerLocalDate: string | null = null;
 
-  if (coupleRow && nextState.lastCompletedDate === params.localDate) {
+  if (coupleRow) {
     partnerId =
       coupleRow.partner_a_id === params.userId
         ? coupleRow.partner_b_id
         : coupleRow.partner_a_id;
     const lastBoth = normalizeDateString(coupleRow.last_both_completed_date);
+    const callerYesterday = shiftLocalDate(params.localDate, -1);
+    const callerBroken =
+      currentLastCompleted !== null &&
+      currentLastCompleted < callerYesterday &&
+      existing.current_streak > 0;
 
     if (partnerId) {
       const partnerRes = await client.query<{
         last_completed_date: string | Date | null;
+        current_streak?: number;
         partner_timezone: string | null;
       }>(
         `
         SELECT
           us.last_completed_date::text AS last_completed_date,
+          us.current_streak AS current_streak,
           u.timezone AS partner_timezone
         FROM users u
         LEFT JOIN user_streaks us ON us.user_id = u.id
@@ -649,12 +669,69 @@ export async function applyAtomicStreakCheckIn(
       );
       const partnerRow = partnerRes.rows[0];
       const partnerLast = normalizeDateString(partnerRow?.last_completed_date);
-      partnerLocalDate = getLocalDateInfo(partnerRow?.partner_timezone).localDate;
+      const partnerCurrentStreak = partnerRow?.current_streak ?? 0;
 
-      if (
+      const partnerInfo = getLocalDateInfo(
+        partnerRow?.partner_timezone,
+        params.referenceDate
+      );
+      // If caller passed a synthetic localDate far from wall-clock today without referenceDate,
+      // align partnerYesterday to params.localDate so cross-timezone math stays deterministic.
+      const diffMs = Math.abs(
+        Date.parse(`${params.localDate}T00:00:00Z`) -
+          Date.parse(`${partnerInfo.localDate}T00:00:00Z`)
+      );
+      const usePartnerClock =
+        params.referenceDate !== undefined || diffMs <= 36 * 60 * 60 * 1000;
+      partnerLocalDate = usePartnerClock
+        ? partnerInfo.localDate
+        : params.localDate;
+      const partnerYesterday = usePartnerClock
+        ? partnerInfo.yesterdayDate
+        : callerYesterday;
+
+      const partnerBroken =
+        partnerLast !== null &&
+        partnerLast < partnerYesterday &&
+        partnerCurrentStreak > 0;
+      const bothUncoveredYesterday =
+        lastBoth !== null &&
+        lastBoth < callerYesterday &&
+        (currentLastCompleted === null ||
+          currentLastCompleted < callerYesterday ||
+          partnerLast === null ||
+          partnerLast < partnerYesterday);
+
+      const coupleShouldReset =
+        coupleRow.couple_streak > 0 &&
+        (callerBroken || partnerBroken || bothUncoveredYesterday);
+
+      const willAdvanceCouple =
+        nextState.lastCompletedDate === params.localDate &&
         (lastBoth === null || lastBoth < params.localDate) &&
-        partnerLast === params.localDate
-      ) {
+        partnerLast === params.localDate;
+
+      if (coupleShouldReset && !willAdvanceCouple) {
+        await client.query(
+          `UPDATE couples SET couple_streak = 0 WHERE id = $1`,
+          [coupleRow.id]
+        );
+        coupleStreak = 0;
+      } else if (coupleShouldReset && willAdvanceCouple) {
+        const resetAndAdvance = await client.query<{ couple_streak: number }>(
+          `
+          UPDATE couples
+          SET
+            couple_streak = 1,
+            last_both_completed_date = $2::date
+          WHERE id = $1
+          RETURNING couple_streak
+          `,
+          [coupleRow.id, params.localDate]
+        );
+        coupleStreak = resetAndAdvance.rows[0]?.couple_streak ?? 1;
+        coupleAdvanced = true;
+      } else if (willAdvanceCouple) {
         const updatedCouple = await client.query<{ couple_streak: number }>(
           `
           UPDATE couples
@@ -669,6 +746,12 @@ export async function applyAtomicStreakCheckIn(
         coupleStreak = updatedCouple.rows[0]?.couple_streak ?? coupleStreak + 1;
         coupleAdvanced = true;
       }
+    } else if (callerBroken && coupleRow.couple_streak > 0) {
+      await client.query(
+        `UPDATE couples SET couple_streak = 0 WHERE id = $1`,
+        [coupleRow.id]
+      );
+      coupleStreak = 0;
     }
   }
 
