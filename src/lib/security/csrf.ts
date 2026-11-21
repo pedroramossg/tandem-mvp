@@ -33,25 +33,54 @@ export function verifyCsrfOrigin(
   return actual === expected;
 }
 
+function getRequestProtocol(req: Request): "http" | "https" {
+  try {
+    const proto = new URL(req.url).protocol;
+    return proto === "https:" ? "https" : "http";
+  } catch {
+    return "http";
+  }
+}
+
 function getExpectedOrigin(req: Request): string | null {
   const configured = parseHttpOrigin(process.env.NEXT_PUBLIC_APP_URL);
   if (configured) {
     return configured;
   }
 
-  const forwardedHost = req.headers.get("x-forwarded-host")?.split(",")[0]?.trim();
-  const host = forwardedHost || req.headers.get("host")?.trim();
+  const trustProxy = process.env.TRUST_PROXY === "true";
+  if (process.env.NODE_ENV === "production" && !trustProxy) {
+    return null;
+  }
+
+  if (trustProxy) {
+    const forwardedHost = req.headers
+      .get("x-forwarded-host")
+      ?.split(",")[0]
+      ?.trim();
+    if (forwardedHost) {
+      const protoHeader = req.headers
+        .get("x-forwarded-proto")
+        ?.split(",")[0]
+        ?.trim();
+      const proto =
+        protoHeader === "https" || protoHeader === "http"
+          ? protoHeader
+          : getRequestProtocol(req);
+      return parseHttpOrigin(`${proto}://${forwardedHost}`);
+    }
+  }
+
+  const nextUrlOrigin = parseHttpOrigin(
+    (req as Request & { nextUrl?: { origin?: string } }).nextUrl?.origin
+  );
+  if (nextUrlOrigin) {
+    return nextUrlOrigin;
+  }
+
+  const host = req.headers.get("host")?.trim();
   if (host) {
-    const protoHeader = req.headers.get("x-forwarded-proto")?.split(",")[0]?.trim();
-    const fallbackProto = (() => {
-      try {
-        return new URL(req.url).protocol.replace(":", "");
-      } catch {
-        return "http";
-      }
-    })();
-    const proto = protoHeader === "https" || protoHeader === "http" ? protoHeader : fallbackProto;
-    return parseHttpOrigin(`${proto}://${host}`);
+    return parseHttpOrigin(`${getRequestProtocol(req)}://${host}`);
   }
 
   return parseHttpOrigin(req.url);

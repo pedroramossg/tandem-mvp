@@ -39,11 +39,11 @@ export async function POST(req: NextRequest) {
 
   const signals = getRequestSignals(req);
   const emailHash = sha256Hex(parsed.data.email);
-  const ipKey = `rl:login:ip:${signals.ipHash}`;
-  const acctKey = `rl:login:acct:${signals.ipHash}:${emailHash}`;
+  const ipKey = `login:ip:${signals.ipHash}`;
+  const acctKey = `login:${signals.ipHash}:${emailHash}`;
 
   const [ipRl, acctRl] = await Promise.all([
-    checkRateLimit(ipKey, 30, 900),
+    checkRateLimit(ipKey, 60, 900),
     checkRateLimit(acctKey, 5, 900),
   ]);
 

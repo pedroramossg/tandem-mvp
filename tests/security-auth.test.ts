@@ -864,4 +864,236 @@ describe("Zero-Trust Auth & Security", () => {
     ).rejects.toMatchObject({ status: 401 });
     expect(txSql.some((s) => s.includes("UPDATE sessions SET revoked_at = NOW() WHERE user_id"))).toBe(true);
   });
+
+  it("blocks x-forwarded-host CSRF spoofing unless TRUST_PROXY=true and fails closed in production", async () => {
+    const originalNodeEnv = process.env.NODE_ENV;
+    const originalTrustProxy = process.env.TRUST_PROXY;
+
+    try {
+      delete process.env.NEXT_PUBLIC_APP_URL;
+      delete process.env.TRUST_PROXY;
+      (process.env as Record<string, string | undefined>).NODE_ENV = "development";
+
+      const spoofedReq = new NextRequest("http://localhost:3000/api/auth/login", {
+        method: "POST",
+        headers: {
+          "x-forwarded-host": "evil.com",
+          "x-forwarded-proto": "https",
+          origin: "https://evil.com",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          email: "pedro@tandem.app",
+          password: "StrongPassword!2026",
+        }),
+      });
+      expect(verifyCsrf(spoofedReq)).toBe(false);
+      const spoofedRes = await loginPost(spoofedReq);
+      expect(spoofedRes.status).toBe(403);
+      expect(spoofedRes.headers.get("cache-control")).toBe("private, no-store");
+
+      // In production without NEXT_PUBLIC_APP_URL and without TRUST_PROXY=true, fail closed
+      (process.env as Record<string, string | undefined>).NODE_ENV = "production";
+      const prodUnconfiguredReq = new NextRequest("https://tandem.app/api/auth/login", {
+        method: "POST",
+        headers: {
+          host: "tandem.app",
+          origin: "https://tandem.app",
+        },
+      });
+      expect(verifyCsrf(prodUnconfiguredReq)).toBe(false);
+
+      // With TRUST_PROXY=true, trusted reverse-proxy x-forwarded-host is respected
+      process.env.TRUST_PROXY = "true";
+      const trustedProxyReq = new NextRequest("http://localhost:3000/api/auth/login", {
+        method: "POST",
+        headers: {
+          "x-forwarded-host": "app.tandem.dev",
+          "x-forwarded-proto": "https",
+          origin: "https://app.tandem.dev",
+        },
+      });
+      expect(verifyCsrf(trustedProxyReq)).toBe(true);
+    } finally {
+      (process.env as Record<string, string | undefined>).NODE_ENV = originalNodeEnv;
+      if (originalTrustProxy === undefined) delete process.env.TRUST_PROXY;
+      else process.env.TRUST_PROXY = originalTrustProxy;
+    }
+  });
+
+  it("enforces atomic couple lock (409 on duplicate create / already paired) and per-account Wi-Fi login rate limits", async () => {
+    const partnerAToken = signAccessToken(
+      { userId: "u1", coupleId: "c1", sessionId: "s1" },
+      TEST_SESSION_SECRET
+    );
+    const partnerBToken = signAccessToken(
+      { userId: "u2", coupleId: null, sessionId: "s2" },
+      TEST_SESSION_SECRET
+    );
+
+    // 1. Duplicate create when user already belongs to a couple -> 409 Conflict
+    mockQuery.mockResolvedValueOnce({
+      rows: [
+        {
+          id: "s1",
+          user_id: "u1",
+          ip_hash: hashSignal("unknown"),
+          user_agent_hash: hashSignal("TandemPWA/1.0"),
+          expires_at: new Date(Date.now() + 60_000).toISOString(),
+          revoked_at: null,
+          couple_id: "c1",
+        },
+      ],
+    });
+    mockWithTransaction.mockImplementationOnce(async (fn) =>
+      fn({
+        query: vi.fn(async (sql: string) => {
+          if (sql.includes("WHERE partner_a_id")) {
+            return {
+              rows: [{ id: "c1", partner_a_id: "u1", partner_b_id: null }],
+            };
+          }
+          return { rows: [] };
+        }),
+      })
+    );
+    const dupCreateRes = await pairPost(
+      new NextRequest("http://localhost:3000/api/couple/pair", {
+        method: "POST",
+        headers: {
+          origin: "http://localhost:3000",
+          "user-agent": "TandemPWA/1.0",
+          "content-type": "application/json",
+          cookie: `${ACCESS_COOKIE_NAME}=${partnerAToken}`,
+        },
+        body: JSON.stringify({ action: "create" }),
+      })
+    );
+    expect(dupCreateRes.status).toBe(409);
+
+    // 2. Join when target couple is already paired (partner_b_id IS NOT NULL) -> 409 Conflict
+    const code = "DEAD1234BEEF5678";
+    const codeHash = sha256Hex(code);
+    mockQuery.mockResolvedValueOnce({
+      rows: [
+        {
+          id: "s2",
+          user_id: "u2",
+          ip_hash: hashSignal("unknown"),
+          user_agent_hash: hashSignal("TandemPWA/1.0"),
+          expires_at: new Date(Date.now() + 60_000).toISOString(),
+          revoked_at: null,
+          couple_id: null,
+        },
+      ],
+    });
+    mockWithTransaction.mockImplementationOnce(async (fn) =>
+      fn({
+        query: vi.fn(async (sql: string) => {
+          if (sql.includes("WHERE partner_a_id")) return { rows: [] };
+          if (sql.includes("FROM couples") && sql.includes("FOR UPDATE")) {
+            return {
+              rows: [
+                {
+                  id: "c1",
+                  invite_code_hash: codeHash,
+                  partner_a_id: "u1",
+                  partner_b_id: "u3",
+                },
+              ],
+            };
+          }
+          return { rows: [] };
+        }),
+      })
+    );
+    const alreadyPairedRes = await pairPost(
+      new NextRequest("http://localhost:3000/api/couple/pair", {
+        method: "POST",
+        headers: {
+          origin: "http://localhost:3000",
+          "user-agent": "TandemPWA/1.0",
+          "content-type": "application/json",
+          cookie: `${ACCESS_COOKIE_NAME}=${partnerBToken}`,
+        },
+        body: JSON.stringify({ action: "join", inviteCode: `  ${code.toLowerCase()}  ` }),
+      })
+    );
+    expect(alreadyPairedRes.status).toBe(409);
+
+    // 3. Shared home Wi-Fi: Partner A locked out on login:${ipHash}:${emailHashA}, Partner B still allowed
+    const sharedIp = "203.0.113.42";
+    const sharedIpHash = hashSignal(sharedIp);
+    const partnerAKey = `login:${sharedIpHash}:${sha256Hex("a@tandem.app")}`;
+    const partnerBKey = `login:${sharedIpHash}:${sha256Hex("b@tandem.app")}`;
+
+    mockCheckRateLimit.mockImplementation(async (key: string) => {
+      if (key === partnerAKey) {
+        return { allowed: false, remaining: 0, resetInSeconds: 300 };
+      }
+      return { allowed: true, remaining: 5, resetInSeconds: 900 };
+    });
+
+    const lockedPartnerARes = await loginPost(
+      new NextRequest("http://localhost:3000/api/auth/login", {
+        method: "POST",
+        headers: {
+          origin: "http://localhost:3000",
+          "x-forwarded-for": sharedIp,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          email: "a@tandem.app",
+          password: "WrongPassword!2026",
+        }),
+      })
+    );
+    expect(lockedPartnerARes.status).toBe(429);
+
+    const partnerBHash = await hashPassword("PartnerBPass!2026");
+    mockQuery.mockResolvedValueOnce({
+      rows: [
+        {
+          id: "u2",
+          email: "b@tandem.app",
+          display_name: "Ana",
+          password_hash: partnerBHash,
+          avatar_url: null,
+          timezone: "America/Sao_Paulo",
+          daily_water_goal_ml: 2000,
+          daily_kcal_target: null,
+          notification_prefs: {},
+          onboarding_completed: true,
+          created_at: new Date().toISOString(),
+          couple_id: "c1",
+        },
+      ],
+    });
+    mockWithTransaction.mockImplementationOnce(async (fn) =>
+      fn({
+        query: vi.fn(async (sql: string) => {
+          if (sql.includes("INSERT INTO sessions")) return { rows: [{ id: "s-b" }] };
+          return { rows: [] };
+        }),
+      })
+    );
+
+    const partnerBRes = await loginPost(
+      new NextRequest("http://localhost:3000/api/auth/login", {
+        method: "POST",
+        headers: {
+          origin: "http://localhost:3000",
+          "x-forwarded-for": sharedIp,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          email: "b@tandem.app",
+          password: "PartnerBPass!2026",
+        }),
+      })
+    );
+    expect(partnerBRes.status).toBe(200);
+    expect(mockCheckRateLimit).toHaveBeenCalledWith(`login:ip:${sharedIpHash}`, 60, 900);
+    expect(mockCheckRateLimit).toHaveBeenCalledWith(partnerBKey, 5, 900);
+  });
 });

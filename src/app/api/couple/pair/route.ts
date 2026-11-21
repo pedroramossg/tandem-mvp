@@ -86,9 +86,9 @@ export async function POST(req: NextRequest) {
     const outcome = await withTransaction<PairTxOutcome>(async (tx) => {
       await tx.query(`SELECT pg_advisory_xact_lock(${PAIR_LOCK_KEY})`);
 
-      const callerCoupleRes = await tx.query<CoupleRow>(
+      const callerCoupleRes = await tx.query<Pick<CoupleRow, "id" | "partner_a_id" | "partner_b_id">>(
         `
-        SELECT id, invite_code_hash, partner_a_id, partner_b_id
+        SELECT id, partner_a_id, partner_b_id
         FROM couples
         WHERE partner_a_id = $1 OR partner_b_id = $1
         FOR UPDATE
@@ -97,40 +97,20 @@ export async function POST(req: NextRequest) {
       );
       const callerCouple = callerCoupleRes.rows[0];
 
-      if (callerCouple && callerCouple.partner_b_id !== null) {
+      if (callerCouple) {
         return {
           ok: false,
           status: 409,
-          error: "User is already paired in a couple",
+          error:
+            callerCouple.partner_b_id !== null
+              ? "User is already paired in a couple"
+              : "User already belongs to a couple",
         };
       }
 
       if (inviteCodeInput === null) {
         const inviteCode = generateInviteCode();
         const inviteCodeHash = sha256Hex(inviteCode);
-
-        if (callerCouple && callerCouple.partner_a_id === auth.userId) {
-          await tx.query(
-            `UPDATE couples SET invite_code_hash = $1 WHERE id = $2`,
-            [inviteCodeHash, callerCouple.id]
-          );
-          await writeAuditLog(
-            {
-              actorUserId: auth.userId,
-              action: "couple.pair.rotated",
-              target: `couple:${callerCouple.id}`,
-              ipHash: signals.ipHash,
-            },
-            tx
-          );
-          return {
-            ok: true,
-            status: 200,
-            coupleId: callerCouple.id,
-            paired: false,
-            inviteCode,
-          };
-        }
 
         const anyCoupleRes = await tx.query<{ id: string }>(
           `SELECT id FROM couples FOR UPDATE`
@@ -172,14 +152,6 @@ export async function POST(req: NextRequest) {
           coupleId,
           paired: false,
           inviteCode,
-        };
-      }
-
-      if (callerCouple) {
-        return {
-          ok: false,
-          status: 409,
-          error: "User already belongs to a couple",
         };
       }
 
