@@ -757,11 +757,7 @@ export async function POST(req: NextRequest) {
     }
 
     await safeInvalidateTodayCache(auth.userId, outcome.localDate);
-    if (
-      outcome.streak?.advanced &&
-      outcome.streak.partnerId &&
-      outcome.streak.partnerLocalDate
-    ) {
+    if (outcome.streak?.partnerId && outcome.streak.partnerLocalDate) {
       await safeInvalidateTodayCache(
         outcome.streak.partnerId,
         outcome.streak.partnerLocalDate

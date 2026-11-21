@@ -128,7 +128,7 @@ describe("Streak Engine & Race Protection", () => {
     // Zero active slots should never falsely complete a day
     expect(computeDayCompletion({ loggedSlots: 0, totalActiveSlots: 0, hasScheduledWorkoutToday: false, finishedWorkoutsToday: 0 })).toBe(false);
 
-    // Free meal within weekly limit counts toward 80% adherence; beyond limit does not
+    // Free meal within weekly limit counts toward 80% adherence (both with explicit freeMealsToday and 6-arg brief signature)
     expect(
       computeDayCompletion({
         loggedSlots: 3,
@@ -145,7 +145,29 @@ describe("Streak Engine & Race Protection", () => {
       computeDayCompletion({
         loggedSlots: 3,
         totalActiveSlots: 5,
+        freeMealsUsedThisWeek: 1,
+        weeklyFreeMealsLimit: 1,
+        hasScheduledWorkoutToday: false,
+        finishedWorkoutsToday: 0,
+      })
+    ).toBe(true);
+
+    expect(
+      computeDayCompletion({
+        loggedSlots: 3,
+        totalActiveSlots: 5,
         freeMealsToday: 1,
+        freeMealsUsedThisWeek: 2,
+        weeklyFreeMealsLimit: 1,
+        hasScheduledWorkoutToday: false,
+        finishedWorkoutsToday: 0,
+      })
+    ).toBe(false);
+
+    expect(
+      computeDayCompletion({
+        loggedSlots: 3,
+        totalActiveSlots: 5,
         freeMealsUsedThisWeek: 2,
         weeklyFreeMealsLimit: 1,
         hasScheduledWorkoutToday: false,
@@ -347,6 +369,64 @@ describe("Streak Engine & Race Protection", () => {
     expect(summary2.streaksReset).toBe(0);
     expect(userState.current_streak).toBe(8);
 
+    // Zero-freeze rollover locks couples BEFORE user_streaks and guards couple_streak reset against today's last_both_completed_date
+    const rolloverSqlOrder: string[] = [];
+    let coupleResetGuardParam: unknown = null;
+    const coupleState = {
+      couple_streak: 2,
+      last_both_completed_date: "2026-11-22", // today already earned!
+    };
+    mockQuery.mockResolvedValueOnce({
+      rows: [{ id: USER_A_ID, timezone: "America/Sao_Paulo", couple_id: COUPLE_A_ID }],
+    });
+    mockWithTransaction.mockImplementationOnce(async (fn) =>
+      fn({
+        query: vi.fn(async (sql: string, params: unknown[] = []) => {
+          rolloverSqlOrder.push(sql);
+          if (sql.includes("FROM couples") && sql.includes("FOR UPDATE")) {
+            return { rows: [{ id: COUPLE_A_ID }] };
+          }
+          if (sql.includes("FROM user_streaks") && sql.includes("FOR UPDATE")) {
+            return {
+              rows: [
+                {
+                  user_id: USER_A_ID,
+                  current_streak: 5,
+                  longest_streak: 5,
+                  freeze_tokens: 0,
+                  last_completed_date: "2026-11-20",
+                },
+              ],
+            };
+          }
+          if (sql.includes("UPDATE couples")) {
+            coupleResetGuardParam = params[1];
+            const guardYesterday = String(params[1]);
+            if (
+              !coupleState.last_both_completed_date ||
+              coupleState.last_both_completed_date < guardYesterday
+            ) {
+              coupleState.couple_streak = 0;
+            }
+            return { rows: [] };
+          }
+          return { rows: [] };
+        }),
+      })
+    );
+    const resetSummary = await processMidnightRollover(now);
+    expect(resetSummary.streaksReset).toBe(1);
+    const rolloverCoupleIdx = rolloverSqlOrder.findIndex(
+      (s) => s.includes("FROM couples") && s.includes("FOR UPDATE")
+    );
+    const rolloverStreakIdx = rolloverSqlOrder.findIndex(
+      (s) => s.includes("FROM user_streaks") && s.includes("FOR UPDATE")
+    );
+    expect(rolloverCoupleIdx).toBeGreaterThanOrEqual(0);
+    expect(rolloverStreakIdx).toBeGreaterThan(rolloverCoupleIdx);
+    expect(coupleResetGuardParam).toBe("2026-11-21");
+    expect(coupleState.couple_streak).toBe(2); // Preserved because last_both_completed_date is today!
+
     // HTTP route with valid Bearer secret succeeds
     mockQuery.mockResolvedValueOnce({ rows: [] });
     const okCronRes = await cronRolloverPost(
@@ -535,6 +615,75 @@ describe("Streak Engine & Race Protection", () => {
       })
     );
     expect(idorSlotRes.status).toBe(403);
+
+    // 4b. Option mismatched with slotId -> 400
+    mockActiveSession();
+    mockWithTransaction.mockImplementationOnce(async (fn) =>
+      fn({
+        query: vi.fn(async (sql: string) => {
+          if (sql.includes("FROM users")) {
+            return { rows: [{ timezone: "America/Sao_Paulo" }] };
+          }
+          if (sql.includes("FROM meal_slots")) {
+            return { rows: [{ id: SLOT_A_ID, user_id: USER_A_ID, is_active: true }] };
+          }
+          if (sql.includes("FROM meal_options")) {
+            return {
+              rows: [
+                {
+                  id: OPTION_A_ID,
+                  slot_id: "99999999-9999-4999-8999-999999999998",
+                  title: "Outra refeição",
+                  user_id: USER_A_ID,
+                  is_active: true,
+                },
+              ],
+            };
+          }
+          return { rows: [] };
+        }),
+      })
+    );
+    const mismatchOptionRes = await dietLogsPost(
+      new NextRequest("http://localhost:3000/api/diet/logs", {
+        method: "POST",
+        headers: {
+          origin: "http://localhost:3000",
+          "content-type": "application/json",
+          cookie: makeAuthCookie(),
+        },
+        body: JSON.stringify({ slotId: SLOT_A_ID, optionId: OPTION_A_ID }),
+      })
+    );
+    expect(mismatchOptionRes.status).toBe(400);
+
+    // 4c. Inactive diet plan slot -> 404
+    mockActiveSession();
+    mockWithTransaction.mockImplementationOnce(async (fn) =>
+      fn({
+        query: vi.fn(async (sql: string) => {
+          if (sql.includes("FROM users")) {
+            return { rows: [{ timezone: "America/Sao_Paulo" }] };
+          }
+          if (sql.includes("FROM meal_slots")) {
+            return { rows: [{ id: SLOT_A_ID, user_id: USER_A_ID, is_active: false }] };
+          }
+          return { rows: [] };
+        }),
+      })
+    );
+    const inactiveSlotRes = await dietLogsPost(
+      new NextRequest("http://localhost:3000/api/diet/logs", {
+        method: "POST",
+        headers: {
+          origin: "http://localhost:3000",
+          "content-type": "application/json",
+          cookie: makeAuthCookie(),
+        },
+        body: JSON.stringify({ slotId: SLOT_A_ID }),
+      })
+    );
+    expect(inactiveSlotRes.status).toBe(404);
 
     // 5. Cross-user DELETE meal_log IDOR -> 403
     mockActiveSession();
@@ -768,6 +917,45 @@ describe("Streak Engine & Race Protection", () => {
       })
     );
     expect(idorDayRes.status).toBe(403);
+
+    // POST /api/workouts/sessions rejects cross-user exerciseId IDOR with 403
+    mockActiveSession();
+    mockWithTransaction.mockImplementationOnce(async (fn) =>
+      fn({
+        query: vi.fn(async (sql: string) => {
+          if (sql.includes("FROM users")) {
+            return { rows: [{ timezone: "America/Sao_Paulo" }] };
+          }
+          if (sql.includes("FROM workout_exercises")) {
+            return { rows: [{ id: OPTION_A_ID, user_id: USER_B_ID }] };
+          }
+          return { rows: [] };
+        }),
+      })
+    );
+    const idorExerciseRes = await workoutSessionsPost(
+      new NextRequest("http://localhost:3000/api/workouts/sessions", {
+        method: "POST",
+        headers: {
+          origin: "http://localhost:3000",
+          "content-type": "application/json",
+          cookie: makeAuthCookie(),
+        },
+        body: JSON.stringify({
+          title: "Treino A",
+          sets: [
+            {
+              exerciseId: OPTION_A_ID,
+              exerciseName: "Supino Reto",
+              setNumber: 1,
+              weightKg: 80,
+              reps: 10,
+            },
+          ],
+        }),
+      })
+    );
+    expect(idorExerciseRes.status).toBe(403);
   });
 
   it("deduplicates POST /api/diet/logs by idempotency_key, advances streak atomically, and persists POST /api/workouts/sessions with feed post", async () => {
@@ -785,7 +973,7 @@ describe("Streak Engine & Race Protection", () => {
             return { rows: [{ timezone: "America/Sao_Paulo" }] };
           }
           if (sql.includes("FROM meal_slots")) {
-            return { rows: [{ id: SLOT_A_ID, user_id: USER_A_ID }] };
+            return { rows: [{ id: SLOT_A_ID, user_id: USER_A_ID, is_active: true }] };
           }
           if (sql.includes("FROM meal_options")) {
             return {
@@ -795,6 +983,7 @@ describe("Streak Engine & Race Protection", () => {
                   slot_id: SLOT_A_ID,
                   title: "Ovos mexidos + pão integral",
                   user_id: USER_A_ID,
+                  is_active: true,
                 },
               ],
             };
@@ -1069,13 +1258,21 @@ describe("Streak Engine & Race Protection", () => {
             };
           }
           if (sql.includes("LEFT JOIN user_streaks")) {
-            return { rows: [] };
+            return {
+              rows: [
+                {
+                  last_completed_date: todaySaoPaulo,
+                  partner_timezone: "America/Sao_Paulo",
+                },
+              ],
+            };
           }
           return { rows: [] };
         }),
       })
     );
 
+    mockDelCacheKeys.mockClear();
     const sessionPostRes = await workoutSessionsPost(
       new NextRequest("http://localhost:3000/api/workouts/sessions", {
         method: "POST",
@@ -1117,5 +1314,7 @@ describe("Streak Engine & Race Protection", () => {
     expect(workoutFeedCreated).toBe(true);
     expect(sessionPostJson.completion.completed).toBe(true);
     expect(sessionPostJson.streak.currentStreak).toBe(1);
+    expect(mockDelCacheKeys).toHaveBeenCalledWith(`today:${USER_A_ID}:${todaySaoPaulo}`);
+    expect(mockDelCacheKeys).toHaveBeenCalledWith(`today:${USER_B_ID}:${todaySaoPaulo}`);
   });
 });

@@ -181,9 +181,13 @@ export async function POST(req: NextRequest) {
       let optionTitle: string | null = null;
 
       if (resolvedSlotId) {
-        const slotRes = await tx.query<{ id: string; user_id: string }>(
+        const slotRes = await tx.query<{
+          id: string;
+          user_id: string;
+          is_active: boolean;
+        }>(
           `
-          SELECT ms.id, dp.user_id
+          SELECT ms.id, dp.user_id, dp.is_active
           FROM meal_slots ms
           INNER JOIN diet_plans dp ON dp.id = ms.plan_id
           WHERE ms.id = $1
@@ -207,6 +211,13 @@ export async function POST(req: NextRequest) {
           );
           return { ok: false, status: 403, error: "Forbidden" };
         }
+        if (slotRow.is_active === false) {
+          return {
+            ok: false,
+            status: 404,
+            error: "Meal slot is not in active diet plan",
+          };
+        }
       }
 
       if (resolvedOptionId) {
@@ -215,9 +226,10 @@ export async function POST(req: NextRequest) {
           slot_id: string;
           title: string;
           user_id: string;
+          is_active: boolean;
         }>(
           `
-          SELECT mo.id, mo.slot_id, mo.title, dp.user_id
+          SELECT mo.id, mo.slot_id, mo.title, dp.user_id, dp.is_active
           FROM meal_options mo
           INNER JOIN meal_slots ms ON ms.id = mo.slot_id
           INNER JOIN diet_plans dp ON dp.id = ms.plan_id
@@ -241,6 +253,13 @@ export async function POST(req: NextRequest) {
             tx
           );
           return { ok: false, status: 403, error: "Forbidden" };
+        }
+        if (optRow.is_active === false) {
+          return {
+            ok: false,
+            status: 404,
+            error: "Meal option is not in active diet plan",
+          };
         }
         if (resolvedSlotId && resolvedSlotId !== optRow.slot_id) {
           return {
@@ -434,11 +453,7 @@ export async function POST(req: NextRequest) {
     }
 
     await safeInvalidateTodayCache(auth.userId, outcome.localDate);
-    if (
-      outcome.streak?.advanced &&
-      outcome.streak.partnerId &&
-      outcome.streak.partnerLocalDate
-    ) {
+    if (outcome.streak?.partnerId && outcome.streak.partnerLocalDate) {
       await safeInvalidateTodayCache(
         outcome.streak.partnerId,
         outcome.streak.partnerLocalDate

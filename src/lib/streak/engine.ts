@@ -210,22 +210,33 @@ export function computeDayCompletion(input: DayCompletionInput): boolean {
   const requiredSlots = Math.ceil((totalActiveSlots * 4) / 5);
 
   let effectiveLoggedSlots = Math.max(0, Math.floor(input.loggedSlots));
-  const freeToday = Math.max(0, Math.floor(input.freeMealsToday ?? 0));
-  if (freeToday > 0) {
+  if (input.freeMealsToday !== undefined) {
+    const freeToday = Math.max(0, Math.floor(input.freeMealsToday));
+    if (freeToday > 0) {
+      const limit = Math.max(0, Math.floor(input.weeklyFreeMealsLimit ?? 1));
+      const usedThisWeek = Math.max(
+        freeToday,
+        Math.floor(input.freeMealsUsedThisWeek ?? freeToday)
+      );
+      const usedPrior = Math.max(0, usedThisWeek - freeToday);
+      const qualifyingFreeToday = Math.max(
+        0,
+        Math.min(freeToday, limit - usedPrior)
+      );
+      effectiveLoggedSlots = Math.min(
+        totalActiveSlots,
+        effectiveLoggedSlots + qualifyingFreeToday
+      );
+    }
+  } else if (input.freeMealsUsedThisWeek !== undefined) {
+    const freeUsed = Math.max(0, Math.floor(input.freeMealsUsedThisWeek));
     const limit = Math.max(0, Math.floor(input.weeklyFreeMealsLimit ?? 1));
-    const usedThisWeek = Math.max(
-      freeToday,
-      Math.floor(input.freeMealsUsedThisWeek ?? freeToday)
-    );
-    const usedPrior = Math.max(0, usedThisWeek - freeToday);
-    const qualifyingFreeToday = Math.max(
-      0,
-      Math.min(freeToday, limit - usedPrior)
-    );
-    effectiveLoggedSlots = Math.min(
-      totalActiveSlots,
-      effectiveLoggedSlots + qualifyingFreeToday
-    );
+    if (freeUsed > 0 && freeUsed <= limit) {
+      effectiveLoggedSlots = Math.min(
+        totalActiveSlots,
+        effectiveLoggedSlots + freeUsed
+      );
+    }
   }
 
   if (effectiveLoggedSlots < requiredSlots) {
@@ -494,6 +505,11 @@ export async function evaluateUserDayCompletion(
     finishedWorkoutsToday,
   };
 }
+
+/**
+ * Alias matching adherence evaluation terminology.
+ */
+export const evaluateUserDayAdherence = evaluateUserDayCompletion;
 
 interface LockedCoupleRow {
   id: string;
@@ -786,8 +802,16 @@ export async function processMidnightRollover(
 
       if (user.couple_id) {
         await tx.query(
-          `UPDATE couples SET couple_streak = 0 WHERE id = $1`,
-          [user.couple_id]
+          `
+          UPDATE couples
+          SET couple_streak = 0
+          WHERE id = $1
+            AND (
+              last_both_completed_date IS NULL
+              OR last_both_completed_date < $2::date
+            )
+          `,
+          [user.couple_id, dateInfo.yesterdayDate]
         );
       }
 
