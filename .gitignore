@@ -6,8 +6,8 @@ coverage/
 .env
 .env.*
 !.env.example
-data/
-uploads/
+/data/
+/uploads/
 .worktrees/
 .superpowers/
 .DS_Store
