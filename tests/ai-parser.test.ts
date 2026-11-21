@@ -242,6 +242,43 @@ Sábado: repetir treino de Segunda`;
     expect(routine.days[2].mirrorsDayIndex).toBe(0);
   });
 
+  it("parses hyphenated PT-BR weekday headers (Segunda-feira, Quarta-feira, Sexta-feira) without corrupting remainder", () => {
+    const raw = `Segunda-feira: Supino 3x 8
+Terça-feira - Peito e Costas
+• Puxada Frontal 3x 10
+Quarta-feira: 1 exercício de ombro
+Quinta-feira
+• Agachamento 4x 8
+Sexta-feira: Descanso`;
+
+    const routine = parseWorkoutDeterministic(raw);
+    expect(parsedWorkoutRoutineSchema.safeParse(routine).success).toBe(true);
+    expect(routine.days).toHaveLength(4);
+
+    expect(routine.days[0].dayOfWeek).toBe(1);
+    expect(routine.days[0].label).toBe("Segunda: Supino 3x 8");
+    expect(routine.days[0].exercises).toHaveLength(1);
+    expect(routine.days[0].exercises[0].name).toBe("Supino");
+    expect(routine.days[0].exercises[0].targetSets).toBe(3);
+    expect(routine.days[0].exercises[0].targetReps).toBe("8");
+
+    expect(routine.days[1].dayOfWeek).toBe(2);
+    expect(routine.days[1].label).toBe("Terça: Peito e Costas");
+    expect(routine.days[1].exercises[0].name).toBe("Puxada Frontal");
+
+    expect(routine.days[2].dayOfWeek).toBe(3);
+    expect(routine.days[2].exercises).toEqual([
+      expect.objectContaining({
+        isOpenSlot: true,
+        muscleGroup: "ombro",
+      }),
+    ]);
+
+    expect(routine.days[3].dayOfWeek).toBe(4);
+    expect(routine.days[3].label).toBe("Quinta");
+    expect(routine.days[3].exercises[0].name).toBe("Agachamento");
+  });
+
   it("handles multi-count open slots, rest seconds, rest-day skipping, and strict Zod schema bounds", () => {
     const raw = `Treino Hypertrofia
 Terça: Pernas
@@ -258,8 +295,11 @@ Quinta: Descanso`;
     );
     expect(openCalves).toHaveLength(2);
 
-    // Schema bounds & cycle guards
+    // Schema bounds, zero-width sanitization & cycle guards
     expect(parseInputSchema.safeParse({ rawText: "" }).success).toBe(false);
+    expect(parseInputSchema.safeParse({ rawText: "\u200B\uFEFF" }).success).toBe(
+      false
+    );
     expect(
       parseInputSchema.safeParse({ rawText: "a".repeat(16_001) }).success
     ).toBe(false);

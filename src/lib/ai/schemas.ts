@@ -4,7 +4,10 @@ export const MAX_PARSE_TEXT_CHARS = 16_000;
 
 export const parseInputSchema = z
   .object({
-    rawText: z.string().trim().min(1).max(MAX_PARSE_TEXT_CHARS),
+    rawText: z
+      .string()
+      .transform((value) => value.replace(/[\u200B-\u200D\uFEFF]/g, "").trim())
+      .pipe(z.string().min(1).max(MAX_PARSE_TEXT_CHARS)),
   })
   .strict();
 

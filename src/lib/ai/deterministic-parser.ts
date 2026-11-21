@@ -36,35 +36,51 @@ const PT_NUMBER_WORDS: Record<string, number> = {
 const WEEKDAYS: Array<{
   dayOfWeek: number;
   label: string;
+  pattern: string;
   aliases: string[];
 }> = [
-  { dayOfWeek: 0, label: "Domingo", aliases: ["domingo", "dom"] },
+  {
+    dayOfWeek: 0,
+    label: "Domingo",
+    pattern: "domingo|dom",
+    aliases: ["domingo", "dom"],
+  },
   {
     dayOfWeek: 1,
     label: "Segunda",
+    pattern: "segunda(?:[\\s-]+feira)?|seg",
     aliases: ["segunda-feira", "segunda feira", "segunda", "seg"],
   },
   {
     dayOfWeek: 2,
     label: "Terça",
+    pattern: "ter[cç]a(?:[\\s-]+feira)?|ter",
     aliases: ["terca-feira", "terca feira", "terca", "ter"],
   },
   {
     dayOfWeek: 3,
     label: "Quarta",
+    pattern: "quarta(?:[\\s-]+feira)?|qua",
     aliases: ["quarta-feira", "quarta feira", "quarta", "qua"],
   },
   {
     dayOfWeek: 4,
     label: "Quinta",
+    pattern: "quinta(?:[\\s-]+feira)?|qui",
     aliases: ["quinta-feira", "quinta feira", "quinta", "qui"],
   },
   {
     dayOfWeek: 5,
     label: "Sexta",
+    pattern: "sexta(?:[\\s-]+feira)?|sex",
     aliases: ["sexta-feira", "sexta feira", "sexta", "sex"],
   },
-  { dayOfWeek: 6, label: "Sábado", aliases: ["sabado", "sab"] },
+  {
+    dayOfWeek: 6,
+    label: "Sábado",
+    pattern: "s[aá]bado|s[aá]b",
+    aliases: ["sabado", "sab"],
+  },
 ];
 
 const MUSCLE_KEYWORDS: Array<[RegExp, string]> = [
@@ -450,27 +466,25 @@ function matchWeekdayPrefix(line: string): {
   canonicalDay: string;
   remainder: string;
 } | null {
+  if (BULLET_PREFIX_RE.test(line)) return null;
   const cleaned = line
+    .normalize("NFC")
     .replace(/^#{1,4}\s+/, "")
     .replace(/^\*{1,2}([^*]+)\*{1,2}/, "$1")
     .trim();
-  const folded = foldAscii(cleaned);
 
   for (const wd of WEEKDAYS) {
-    for (const alias of wd.aliases) {
-      const re = new RegExp(`^${alias}(?:\\s*[:\\-–—]\\s*(.*)|\\s*$)`, "i");
-      const m = folded.match(re);
-      if (m) {
-        // Slice remainder from original cleaned string to preserve accents
-        const colonIdx = cleaned.search(/[:\-–—]/);
-        const remainder =
-          colonIdx >= 0 ? cleaned.slice(colonIdx + 1).trim() : "";
-        return {
-          dayOfWeek: wd.dayOfWeek,
-          canonicalDay: wd.label,
-          remainder,
-        };
-      }
+    const re = new RegExp(
+      `^(?:${wd.pattern})(?:\\s*[:\\-–—]\\s*(.*)|\\s*$)`,
+      "i"
+    );
+    const m = cleaned.match(re);
+    if (m) {
+      return {
+        dayOfWeek: wd.dayOfWeek,
+        canonicalDay: wd.label,
+        remainder: (m[1] ?? "").trim(),
+      };
     }
   }
 
@@ -726,11 +740,28 @@ export function parseWorkoutDeterministic(
           ? parseOpenSlotSegments(remainder)
           : [];
 
+      const hasInlineExplicitSets =
+        !isMirror &&
+        !isRestCandidate &&
+        inlineOpenSlots.length === 0 &&
+        remainder.length > 0 &&
+        /(?:\d{1,2}\s*[xX×]\s*\d+|\d{1,2}\s*s[ée]ries?\b)/i.test(remainder);
+
+      const inlineExplicitExercises = hasInlineExplicitSets
+        ? remainder
+            .split(/[,;]+/)
+            .map((seg) => parseExplicitExerciseLine(seg, []))
+            .filter((ex): ex is ParsedWorkoutExercise => ex !== null)
+        : [];
+
+      const initialExercises =
+        inlineOpenSlots.length > 0 ? inlineOpenSlots : inlineExplicitExercises;
+
       const focusMuscles =
-        inlineOpenSlots.length > 0
+        initialExercises.length > 0
           ? Array.from(
               new Set(
-                inlineOpenSlots
+                initialExercises
                   .map((e) => e.muscleGroup)
                   .filter((m): m is string => Boolean(m))
               )
@@ -749,7 +780,7 @@ export function parseWorkoutDeterministic(
           label: fullLabel.slice(0, 120),
           focusMuscles,
           mirrorsDayIndex: null,
-          exercises: inlineOpenSlots,
+          exercises: initialExercises,
         },
         canonicalToken: foldAscii(baseLabel),
         isRestCandidate,
