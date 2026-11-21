@@ -180,11 +180,18 @@ describe("Social Feed Security, IDOR, Push & Worker", () => {
     else process.env.VAPID_SUBJECT = originalVapidSubject;
   });
 
-  it("round-trips valid cursor and rejects tampered or malformed cursors", () => {
+  it("round-trips valid cursor (including microsecond precision) and rejects tampered or malformed cursors", () => {
     const cursor = encodeFeedCursor("2026-11-21T15:00:00.000Z", POST_1_ID);
     const decoded = decodeFeedCursor(cursor);
     expect(decoded).toEqual({
       createdAt: "2026-11-21T15:00:00.000Z",
+      id: POST_1_ID,
+    });
+
+    const microIso = "2026-11-21T15:00:00.123456Z";
+    const microCursor = encodeFeedCursor(microIso, POST_1_ID);
+    expect(decodeFeedCursor(microCursor)).toEqual({
+      createdAt: microIso,
       id: POST_1_ID,
     });
 
@@ -488,6 +495,55 @@ describe("Social Feed Security, IDOR, Push & Worker", () => {
     expect(page1Body.hasMore).toBe(true);
     expect(decodeFeedCursor(page1Body.nextCursor)).toEqual({
       createdAt: "2026-11-21T15:00:00.000Z",
+      id: POST_1_ID,
+    });
+
+    // 9. Microsecond-precision created_at_iso from Postgres survives nextCursor round-trip
+    vi.clearAllMocks();
+    mockGetCachedJson.mockResolvedValueOnce(null);
+    mockActiveSession();
+    mockQuery
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            id: POST_1_ID,
+            couple_id: COUPLE_A_ID,
+            author_id: USER_A_ID,
+            post_type: "chat",
+            ref_id: null,
+            caption: "Microsecond 1",
+            media_url: null,
+            metadata_json: {},
+            created_at_iso: "2026-11-21T15:00:00.123456Z",
+            author_display_name: "Pedro",
+            author_avatar_url: null,
+          },
+          {
+            id: POST_2_ID,
+            couple_id: COUPLE_A_ID,
+            author_id: USER_B_ID,
+            post_type: "chat",
+            ref_id: null,
+            caption: "Microsecond 2",
+            media_url: null,
+            metadata_json: {},
+            created_at_iso: "2026-11-21T15:00:00.123100Z",
+            author_display_name: "Ana",
+            author_avatar_url: null,
+          },
+        ],
+      })
+      .mockResolvedValueOnce({ rows: [] });
+    const microFeedRes = await feedGet(
+      new NextRequest("http://localhost:3000/api/social/feed?limit=1", {
+        headers: { cookie: makeAuthCookie() },
+      })
+    );
+    expect(microFeedRes.status).toBe(200);
+    const microFeedBody = await microFeedRes.json();
+    expect(microFeedBody.items[0].createdAt).toBe("2026-11-21T15:00:00.123456Z");
+    expect(decodeFeedCursor(microFeedBody.nextCursor)).toEqual({
+      createdAt: "2026-11-21T15:00:00.123456Z",
       id: POST_1_ID,
     });
   });
@@ -965,6 +1021,64 @@ describe("Social Feed Security, IDOR, Push & Worker", () => {
       expect.stringContaining("DELETE FROM push_subscriptions"),
       [["sub-gone"]]
     );
+
+    // 1b. Transient 503 failure with sent === 0 throws so BullMQ retries with backoff (without leaking secrets)
+    vi.clearAllMocks();
+    mockQuery.mockResolvedValueOnce({
+      rows: [
+        {
+          id: "sub-transient",
+          endpoint: "https://fcm.googleapis.com/fcm/send/secret-sub-token",
+          p256dh: "secret-p256dh-key",
+          auth: "secret-auth-key",
+        },
+      ],
+    });
+    mockWebPushSendNotification.mockRejectedValueOnce(
+      Object.assign(new Error("Service Unavailable"), { statusCode: 503 })
+    );
+
+    await expect(
+      sendWebPushToUser(USER_A_ID, {
+        title: "Apollo",
+        body: "Retry test",
+        url: "/",
+        tag: "tandem-retry",
+      })
+    ).rejects.toSatisfy((err: Error) => {
+      expect(err.message).toContain("WEB_PUSH_TRANSIENT_FAILURE");
+      expect(err.message).not.toContain("secret-sub-token");
+      expect(err.message).not.toContain("secret-p256dh-key");
+      expect(err.message).not.toContain("secret-auth-key");
+      return true;
+    });
+
+    // 1c. Pruning 410 only (zero transient failures) resolves cleanly without throwing
+    vi.clearAllMocks();
+    mockQuery
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            id: "sub-gone-only",
+            endpoint: "https://fcm.googleapis.com/fcm/send/gone-only",
+            p256dh: "p256-gone-only",
+            auth: "auth-gone-only",
+          },
+        ],
+      })
+      .mockResolvedValueOnce({ rows: [] });
+    mockWebPushSendNotification.mockRejectedValueOnce(
+      Object.assign(new Error("Gone"), { statusCode: 410 })
+    );
+
+    await expect(
+      sendWebPushToUser(USER_A_ID, {
+        title: "Apollo",
+        body: "Prune only",
+        url: "/",
+        tag: "tandem-prune",
+      })
+    ).resolves.toEqual({ sent: 0, pruned: 1 });
 
     // 2. Worker hourly check alerts incomplete user at 20:00 local time and skips completed users
     vi.clearAllMocks();

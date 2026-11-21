@@ -21,13 +21,18 @@ export const FEED_CACHE_TTL_SECONDS = 30;
 const BASE64URL_RE = /^[A-Za-z0-9_-]{8,512}$/;
 const SAFE_UPLOAD_MEDIA_RE =
   /^\/api\/uploads\/[0-9a-f-]{36}_[0-9a-f-]{36}\.webp$/i;
+const ISO_TIMESTAMP_PRECISION_RE =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3,6})?(?:Z|[+-]\d{2}:\d{2})$/;
+
+const feedTimestampSchema = z
+  .string()
+  .regex(ISO_TIMESTAMP_PRECISION_RE, "Invalid timestamp precision")
+  .datetime({ offset: true })
+  .refine((val) => Number.isFinite(Date.parse(val)), "Invalid timestamp");
 
 const feedCursorSchema = z
   .object({
-    createdAt: z
-      .string()
-      .datetime({ offset: true })
-      .refine((val) => Number.isFinite(Date.parse(val)), "Invalid timestamp"),
+    createdAt: feedTimestampSchema,
     id: z.string().regex(UUID_PATTERN),
   })
   .strict();
@@ -79,16 +84,34 @@ export interface FeedPostItem {
 }
 
 /**
- * Encodes a `(createdAt, id)` keyset pagination cursor as base64url JSON.
+ * Preserves microsecond-precision UTC ISO strings without millisecond truncation.
+ */
+export function normalizeFeedTimestamp(value: string | Date): string {
+  if (value instanceof Date) {
+    return value.toISOString();
+  }
+  const trimmed = String(value).trim();
+  if (feedTimestampSchema.safeParse(trimmed).success) {
+    return trimmed;
+  }
+  return new Date(trimmed).toISOString();
+}
+
+/**
+ * Encodes a `(createdAt, id)` keyset pagination cursor as base64url JSON,
+ * preserving sub-millisecond microsecond precision when present.
  */
 export function encodeFeedCursor(createdAtIso: string, id: string): string {
-  const parsedDate = new Date(createdAtIso);
-  if (Number.isNaN(parsedDate.getTime()) || !UUID_PATTERN.test(id)) {
+  const trimmedIso = typeof createdAtIso === "string" ? createdAtIso.trim() : "";
+  if (
+    !feedTimestampSchema.safeParse(trimmedIso).success ||
+    !UUID_PATTERN.test(id)
+  ) {
     throw new Error("INVALID_FEED_CURSOR_INPUT");
   }
 
   const payload = JSON.stringify({
-    createdAt: parsedDate.toISOString(),
+    createdAt: trimmedIso,
     id: id.toLowerCase(),
   });
   return Buffer.from(payload, "utf8").toString("base64url");

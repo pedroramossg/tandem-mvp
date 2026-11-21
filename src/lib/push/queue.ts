@@ -319,6 +319,7 @@ export async function sendWebPushToUser(
   );
 
   let sent = 0;
+  let transientFailures = 0;
   const expiredIds: string[] = [];
 
   for (let i = 0; i < results.length; i += 1) {
@@ -335,6 +336,7 @@ export async function sendWebPushToUser(
     if (statusCode === 404 || statusCode === 410) {
       expiredIds.push(row.id);
     } else {
+      transientFailures += 1;
       console.warn(
         JSON.stringify(
           redactSensitive({
@@ -353,6 +355,12 @@ export async function sendWebPushToUser(
     await query(
       `DELETE FROM push_subscriptions WHERE id = ANY($1::uuid[])`,
       [expiredIds]
+    );
+  }
+
+  if (sent === 0 && transientFailures > 0) {
+    throw new Error(
+      `WEB_PUSH_TRANSIENT_FAILURE: failed across ${transientFailures} subscription(s)`
     );
   }
 

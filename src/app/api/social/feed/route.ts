@@ -15,6 +15,7 @@ import {
   escapeLikePattern,
   getFeedCacheKey,
   groupReactionBuckets,
+  normalizeFeedTimestamp,
   sanitizeMediaUrl,
   toViewerFeedPost,
   type CachedFeedPostItem,
@@ -45,7 +46,8 @@ interface FeedPostRow {
   caption: string | null;
   media_url: string | null;
   metadata_json: Record<string, unknown> | null;
-  created_at: string | Date;
+  created_at?: string | Date;
+  created_at_iso?: string | null;
   author_display_name: string;
   author_avatar_url: string | null;
 }
@@ -54,10 +56,6 @@ interface FeedReactionRow {
   post_id: string;
   user_id: string;
   reaction: string;
-}
-
-function toIsoTimestamp(value: string | Date): string {
-  return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
 }
 
 export async function GET(req: NextRequest) {
@@ -156,7 +154,7 @@ export async function GET(req: NextRequest) {
         fp.caption,
         fp.media_url,
         fp.metadata_json,
-        fp.created_at,
+        to_char(fp.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at_iso,
         u.display_name AS author_display_name,
         u.avatar_url AS author_avatar_url
       FROM feed_posts fp
@@ -237,7 +235,7 @@ export async function GET(req: NextRequest) {
         !Array.isArray(row.metadata_json)
           ? row.metadata_json
           : {},
-      createdAt: toIsoTimestamp(row.created_at),
+      createdAt: normalizeFeedTimestamp(row.created_at_iso ?? row.created_at ?? new Date()),
       reactionUsers: groupReactionBuckets(reactionsByPostId.get(row.id) ?? []),
     }));
 
