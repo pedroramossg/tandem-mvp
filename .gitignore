@@ -8,7 +8,10 @@ coverage/
 !.env.example
 data/
 uploads/
+.worktrees/
+.superpowers/
 .DS_Store
 *.log
 playwright-report/
 test-results/
+
