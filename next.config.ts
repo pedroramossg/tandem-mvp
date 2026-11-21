@@ -7,6 +7,8 @@ export interface SecurityHeader {
 
 export function getSecurityHeaders(): SecurityHeader[] {
   const isProd = process.env.NODE_ENV === "production";
+  const isHttps =
+    process.env.NEXT_PUBLIC_APP_URL?.trim().startsWith("https://") ?? false;
   const scriptSrc = isProd
     ? "script-src 'self' 'unsafe-inline'"
     : "script-src 'self' 'unsafe-inline' 'unsafe-eval'";
@@ -25,7 +27,7 @@ export function getSecurityHeaders(): SecurityHeader[] {
     "base-uri 'self'",
     "form-action 'self'",
     "object-src 'none'",
-    ...(isProd ? ["upgrade-insecure-requests"] : []),
+    ...(isHttps ? ["upgrade-insecure-requests"] : []),
   ].join("; ");
 
   return [

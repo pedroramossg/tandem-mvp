@@ -6,6 +6,12 @@ export async function register(): Promise<void> {
   if (process.env.NEXT_RUNTIME !== "nodejs") {
     return;
   }
+
+  const otlpEndpoint = process.env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim();
+  if (!otlpEndpoint) {
+    return;
+  }
+
   if (globalThis.__tandemOtelStarted) {
     return;
   }
@@ -27,3 +33,4 @@ export async function register(): Promise<void> {
 
   sdk.start();
 }
+
