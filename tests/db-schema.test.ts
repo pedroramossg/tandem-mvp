@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import { runInTransaction } from "../src/lib/db/tx";
+import { getPool, closePool } from "../src/lib/db/pool";
 import {
   getRedis,
   getCachedJson,
@@ -114,6 +115,69 @@ describe("Database schema & transaction wrapper", () => {
 
     expect(queries).toEqual(["BEGIN", "ROLLBACK"]);
     expect(mockClient.release).toHaveBeenCalledTimes(1);
+    expect(mockClient.release).toHaveBeenCalledWith(undefined);
+  });
+
+  it("releases and destroys client when BEGIN rejects", async () => {
+    const mockClient = {
+      query: vi.fn(async () => {
+        throw new Error("begin failed");
+      }),
+      release: vi.fn(),
+    };
+
+    await expect(
+      runInTransaction(mockClient as never, async () => "unreachable")
+    ).rejects.toThrow("begin failed");
+
+    expect(mockClient.query).toHaveBeenCalledTimes(1);
+    expect(mockClient.release).toHaveBeenCalledTimes(1);
+    expect(mockClient.release).toHaveBeenCalledWith(true);
+  });
+
+  it("calls client.release(true) when ROLLBACK rejects and preserves original error", async () => {
+    const mockClient = {
+      query: vi.fn(async (q: string) => {
+        if (q === "ROLLBACK") {
+          throw new Error("rollback failed");
+        }
+        return { rows: [] };
+      }),
+      release: vi.fn(),
+    };
+
+    await expect(
+      runInTransaction(mockClient as never, async () => {
+        throw new Error("callback failed");
+      })
+    ).rejects.toThrow("callback failed");
+
+    expect(mockClient.release).toHaveBeenCalledTimes(1);
+    expect(mockClient.release).toHaveBeenCalledWith(true);
+  });
+
+  it("attaches an error listener on pg.Pool without leaking connection string", async () => {
+    const originalDbUrl = process.env.DATABASE_URL;
+    process.env.DATABASE_URL = "postgresql://tandem:supersecretpass@localhost:5432/tandem";
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      await closePool();
+      const pool = getPool();
+      expect(pool.listenerCount("error")).toBeGreaterThanOrEqual(1);
+
+      pool.emit("error", Object.assign(new Error("idle socket closed"), { code: "ECONNRESET" }));
+      expect(errSpy).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(errSpy.mock.calls[0])).not.toContain("supersecretpass");
+    } finally {
+      errSpy.mockRestore();
+      await closePool();
+      if (originalDbUrl !== undefined) {
+        process.env.DATABASE_URL = originalDbUrl;
+      } else {
+        delete process.env.DATABASE_URL;
+      }
+    }
   });
 });
 

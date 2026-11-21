@@ -20,19 +20,27 @@ export async function runInTransaction<T>(
   client: TransactionClient,
   fn: (tx: TransactionClient) => Promise<T>
 ): Promise<T> {
-  await client.query("BEGIN");
+  let began = false;
+  let releaseWithDestroy = false;
   try {
+    await client.query("BEGIN");
+    began = true;
     const result = await fn(client);
     await client.query("COMMIT");
     return result;
   } catch (error) {
-    try {
-      await client.query("ROLLBACK");
-    } catch {
-      // Preserve the original failure from the transaction callback.
+    if (!began) {
+      releaseWithDestroy = true;
+    } else {
+      try {
+        await client.query("ROLLBACK");
+      } catch {
+        // ROLLBACK failed — destroy the dirty/broken client instead of reusing it.
+        releaseWithDestroy = true;
+      }
     }
     throw error;
   } finally {
-    client.release();
+    client.release(releaseWithDestroy ? true : undefined);
   }
 }

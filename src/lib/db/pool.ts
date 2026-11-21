@@ -35,6 +35,13 @@ export function getPool(): Pool {
     connectionTimeoutMillis: 5_000,
   });
 
+  pool.on("error", (err: Error & { code?: string }) => {
+    console.error("[db:pool] unexpected idle client error", {
+      message: err.message,
+      code: err.code ?? "UNKNOWN",
+    });
+  });
+
   globalForDb.__tandemPgPool = pool;
   return pool;
 }
