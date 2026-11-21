@@ -76,12 +76,19 @@ describe("Apple HIG Physics & Design Hygiene", () => {
     });
   });
 
-  it("forbids alert(), dangerouslySetInnerHTML, hardcoded hex colors, and emoji UI chrome inside src/components/ui and src/app/(auth)", () => {
-    const uiDir = path.join(process.cwd(), "src/components/ui");
-    const authDir = path.join(process.cwd(), "src/app/(auth)");
-    const files = [...collectSourceFiles(uiDir), ...collectSourceFiles(authDir)];
+  it("forbids alert(), dangerouslySetInnerHTML, hardcoded hex colors, and emoji UI chrome across UI primitives, auth, app pages, and feature components", () => {
+    const targetDirs = [
+      path.join(process.cwd(), "src/components/ui"),
+      path.join(process.cwd(), "src/components/home"),
+      path.join(process.cwd(), "src/components/workout"),
+      path.join(process.cwd(), "src/components/social"),
+      path.join(process.cwd(), "src/components/pwa"),
+      path.join(process.cwd(), "src/app/(auth)"),
+      path.join(process.cwd(), "src/app/(app)"),
+    ];
+    const files = targetDirs.flatMap((dir) => collectSourceFiles(dir));
 
-    expect(files.length).toBeGreaterThanOrEqual(8);
+    expect(files.length).toBeGreaterThanOrEqual(18);
 
     const emojiRe = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
 
@@ -111,6 +118,39 @@ describe("Apple HIG Physics & Design Hygiene", () => {
         `${filePath} must not import external icon packs`
       ).not.toMatch(/lucide-react|react-icons|@mui\/icons/);
     }
+  });
+
+  it("enforces list virtualization, lazy feed images, 250ms debounced search, and >= 44px touch targets in Task 10 components", () => {
+    const feedListSource = fs.readFileSync(
+      path.join(process.cwd(), "src/components/social/FeedList.tsx"),
+      "utf8"
+    );
+    const activeWorkoutSource = fs.readFileSync(
+      path.join(process.cwd(), "src/components/workout/ActiveWorkoutSheet.tsx"),
+      "utf8"
+    );
+    const tandemPageSource = fs.readFileSync(
+      path.join(process.cwd(), "src/app/(app)/tandem/page.tsx"),
+      "utf8"
+    );
+    const appLayoutSource = fs.readFileSync(
+      path.join(process.cwd(), "src/app/(app)/layout.tsx"),
+      "utf8"
+    );
+
+    expect(feedListSource).toContain("@tanstack/react-virtual");
+    expect(feedListSource).toContain('loading="lazy"');
+    expect(feedListSource).toContain('decoding="async"');
+    expect(feedListSource).toContain("min-h-[44px]");
+
+    expect(activeWorkoutSource).toContain("@tanstack/react-virtual");
+    expect(activeWorkoutSource).toContain("250");
+    expect(activeWorkoutSource).toContain("LcdRestTimer");
+    expect(activeWorkoutSource).toContain("min-h-[44px]");
+
+    expect(tandemPageSource).toContain("250");
+    expect(appLayoutSource).toContain("pb-28");
+    expect(appLayoutSource).toContain("LiquidGlassTabBar");
   });
 
   it("imports adaptive Light/Dark tokens with reduced-motion, reduced-transparency, and high-contrast support", () => {

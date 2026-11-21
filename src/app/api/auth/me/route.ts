@@ -1,4 +1,6 @@
 import type { NextRequest } from "next/server";
+import { z } from "zod";
+import { checkRateLimit } from "@/lib/cache/redis";
 import { query } from "@/lib/db/pool";
 import {
   applyRefreshedCookies,
@@ -7,8 +9,61 @@ import {
   sanitizeUser,
   type PublicUserRow,
 } from "@/lib/security/auth-guard";
+import { csrfForbiddenResponse, verifyCsrf } from "@/lib/security/csrf";
 import { redactSensitive } from "@/lib/security/logger";
+import { parseJsonBody } from "@/lib/security/schemas";
 import { clearAuthCookies } from "@/lib/security/session";
+import {
+  getLocalDateInfo,
+  safeInvalidateTodayCache,
+} from "@/lib/streak/engine";
+
+const HH_MM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
+
+function isValidTimeZone(tz: string): boolean {
+  try {
+    Intl.DateTimeFormat(undefined, { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const notificationPrefsSchema = z
+  .object({
+    mealReminders: z
+      .array(z.string().trim().regex(HH_MM_RE, "Invalid HH:MM time"))
+      .max(12)
+      .transform((arr) => Array.from(new Set(arr)).sort()),
+    streakWarningHour: z.number().int().min(0).max(23),
+    pushPartnerEvents: z.boolean(),
+  })
+  .strict();
+
+const updateProfileSchema = z
+  .object({
+    displayName: z.string().trim().min(1).max(60).optional(),
+    timezone: z
+      .string()
+      .trim()
+      .min(1)
+      .max(64)
+      .refine(isValidTimeZone, "Invalid timezone")
+      .optional(),
+    dailyWaterGoalMl: z.number().int().min(250).max(10_000).optional(),
+    dailyKcalTarget: z.number().int().min(500).max(10_000).nullable().optional(),
+    notificationPrefs: notificationPrefsSchema.optional(),
+  })
+  .strict()
+  .refine(
+    (data) =>
+      data.displayName !== undefined ||
+      data.timezone !== undefined ||
+      data.dailyWaterGoalMl !== undefined ||
+      data.dailyKcalTarget !== undefined ||
+      data.notificationPrefs !== undefined,
+    { message: "At least one preference field must be provided" }
+  );
 
 interface MeQueryRow extends PublicUserRow {
   couple_id: string | null;
@@ -119,6 +174,114 @@ export async function GET(req: NextRequest) {
     return applyRefreshedCookies(
       jsonNoStore({ error: "Failed to load profile" }, 500),
       authResult.auth
+    );
+  }
+}
+
+export async function PATCH(req: NextRequest) {
+  if (!verifyCsrf(req)) {
+    return csrfForbiddenResponse();
+  }
+
+  const authResult = await authenticateRequest(req);
+  if (!authResult.ok) {
+    return authResult.response;
+  }
+
+  const auth = authResult.auth;
+
+  try {
+    const rl = await checkRateLimit(`rl:auth:me:patch:${auth.userId}`, 30, 900);
+    if (!rl.allowed) {
+      return applyRefreshedCookies(
+        jsonNoStore(
+          { error: "Too many profile updates, please wait" },
+          429,
+          { "Retry-After": String(Math.max(1, rl.resetInSeconds)) }
+        ),
+        auth
+      );
+    }
+  } catch (err) {
+    console.warn(
+      JSON.stringify(
+        redactSensitive({
+          type: "auth_me_patch_ratelimit_error",
+          error: err,
+        })
+      )
+    );
+  }
+
+  const parsed = await parseJsonBody(req, updateProfileSchema, 16_384);
+  if (!parsed.ok) {
+    return applyRefreshedCookies(parsed.response, auth);
+  }
+
+  const data = parsed.data;
+  const hasKcalTarget = data.dailyKcalTarget !== undefined;
+
+  try {
+    const res = await query<PublicUserRow>(
+      `
+      UPDATE users
+      SET
+        display_name = COALESCE($2, display_name),
+        timezone = COALESCE($3, timezone),
+        daily_water_goal_ml = COALESCE($4, daily_water_goal_ml),
+        daily_kcal_target = CASE WHEN $5::boolean THEN $6 ELSE daily_kcal_target END,
+        notification_prefs = COALESCE($7::jsonb, notification_prefs)
+      WHERE id = $1
+      RETURNING
+        id,
+        email,
+        display_name,
+        avatar_url,
+        timezone,
+        daily_water_goal_ml,
+        daily_kcal_target,
+        notification_prefs,
+        onboarding_completed,
+        created_at
+      `,
+      [
+        auth.userId,
+        data.displayName ?? null,
+        data.timezone ?? null,
+        data.dailyWaterGoalMl ?? null,
+        hasKcalTarget,
+        data.dailyKcalTarget ?? null,
+        data.notificationPrefs ? JSON.stringify(data.notificationPrefs) : null,
+      ]
+    );
+
+    const updated = res.rows[0];
+    if (!updated) {
+      return applyRefreshedCookies(
+        jsonNoStore({ error: "Account not found" }, 404),
+        auth
+      );
+    }
+
+    const localDate = getLocalDateInfo(updated.timezone).localDate;
+    await safeInvalidateTodayCache(auth.userId, localDate);
+
+    return applyRefreshedCookies(
+      jsonNoStore({ user: sanitizeUser(updated) }, 200),
+      auth
+    );
+  } catch (err) {
+    console.error(
+      JSON.stringify(
+        redactSensitive({
+          type: "auth_me_patch_error",
+          error: err,
+        })
+      )
+    );
+    return applyRefreshedCookies(
+      jsonNoStore({ error: "Failed to update profile" }, 500),
+      auth
     );
   }
 }

@@ -1,0 +1,838 @@
+"use client";
+
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useCallback, useEffect, useState, type ChangeEvent } from "react";
+import { AppIcon } from "@/components/ui/AppIcon";
+import { GroupedSection } from "@/components/ui/GroupedSection";
+import { SkeletonCard } from "@/components/ui/Skeleton";
+import { SpringSheet } from "@/components/ui/SpringSheet";
+import { StickyHeader } from "@/components/ui/StickyHeader";
+import { uploadCouplePhoto } from "@/lib/client/upload-photo";
+import { triggerHaptic } from "@/lib/haptics";
+import type {
+  DietDayResponse,
+  MealLogItem,
+  MealOptionItem,
+  MealSlotItem,
+} from "@/lib/types/app";
+
+function shiftIsoDate(dateStr: string, deltaDays: number): string {
+  const [y, m, d] = dateStr.split("-").map((v) => Number.parseInt(v, 10));
+  const next = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  return next.toISOString().slice(0, 10);
+}
+
+function formatDaySelectorLabel(dateStr: string, localDate: string): string {
+  if (dateStr === localDate) return "Hoje";
+  if (dateStr === shiftIsoDate(localDate, -1)) return "Ontem";
+  try {
+    return new Intl.DateTimeFormat("pt-BR", {
+      weekday: "short",
+      day: "2-digit",
+      month: "2-digit",
+      timeZone: "UTC",
+    }).format(new Date(`${dateStr}T12:00:00Z`));
+  } catch {
+    return dateStr;
+  }
+}
+
+function makeIdempotencyKey(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `meal-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export default function DietaPage() {
+  const router = useRouter();
+  const [selectedDate, setSelectedDate] = useState<string | null>(null);
+  const [data, setData] = useState<DietDayResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [statusBanner, setStatusBanner] = useState<string | null>(null);
+
+  // Sheet state for optional photo + shareToFeed or Refeição Livre
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const [sheetMode, setSheetMode] = useState<"option" | "free">("option");
+  const [activeSlot, setActiveSlot] = useState<MealSlotItem | null>(null);
+  const [activeOption, setActiveOption] = useState<MealOptionItem | null>(null);
+  const [freeTitle, setFreeTitle] = useState("Refeição Livre");
+  const [caption, setCaption] = useState("");
+  const [photoUrl, setPhotoUrl] = useState<string | null>(null);
+  const [photoUploading, setPhotoUploading] = useState(false);
+  const [shareToFeed, setShareToFeed] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+
+  const loadDay = useCallback(
+    async (targetDate: string | null) => {
+      setLoading(true);
+      try {
+        const qs = targetDate ? `?date=${encodeURIComponent(targetDate)}` : "";
+        const res = await fetch(`/api/diet/logs${qs}`, { cache: "no-store" });
+        if (res.status === 401) {
+          router.replace("/login");
+          return;
+        }
+        if (!res.ok) {
+          setErrorBanner("Não foi possível carregar sua dieta.");
+          return;
+        }
+        const json = (await res.json()) as DietDayResponse;
+        setData(json);
+        if (!targetDate) {
+          setSelectedDate(json.date);
+        }
+        setErrorBanner(null);
+      } catch {
+        setErrorBanner("Falha de conexão ao carregar dieta.");
+      } finally {
+        setLoading(false);
+      }
+    },
+    [router]
+  );
+
+  useEffect(() => {
+    void loadDay(selectedDate);
+  }, [loadDay, selectedDate]);
+
+  const recalcLoggedCount = (
+    logs: MealLogItem[],
+    slots: MealSlotItem[]
+  ): number => {
+    const validIds = new Set(slots.map((s) => s.id));
+    return new Set(
+      logs
+        .filter((l) => !l.isFreeMeal && l.slotId && validIds.has(l.slotId))
+        .map((l) => l.slotId as string)
+    ).size;
+  };
+
+  const handleQuickLogOption = async (
+    slot: MealSlotItem,
+    option: MealOptionItem,
+    extra?: { photoUrl?: string | null; shareToFeed?: boolean; caption?: string | null }
+  ) => {
+    if (!data) return;
+    setErrorBanner(null);
+    setStatusBanner(null);
+
+    if (!data.isToday) {
+      triggerHaptic("error");
+      setErrorBanner("Volte para Hoje para registrar novas refeições.");
+      return;
+    }
+
+    if (!data.paired) {
+      triggerHaptic("error");
+      setErrorBanner("Conecte seu par no Perfil para registrar refeições.");
+      return;
+    }
+
+    const tempId = `temp-${makeIdempotencyKey()}`;
+    const optimisticLog: MealLogItem = {
+      id: tempId,
+      slotId: slot.id,
+      optionId: option.id,
+      customTitle: option.title,
+      isFreeMeal: false,
+      photoUrl: extra?.photoUrl ?? null,
+      loggedDate: data.date,
+      createdAt: new Date().toISOString(),
+    };
+
+    const previousSnapshot = data;
+    const nextLogs = [...data.logs, optimisticLog];
+    setData({
+      ...data,
+      logs: nextLogs,
+      loggedSlotsCount: recalcLoggedCount(nextLogs, data.plan?.slots ?? []),
+    });
+    triggerHaptic("confirm");
+
+    try {
+      const res = await fetch("/api/diet/logs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          slotId: slot.id,
+          optionId: option.id,
+          photoUrl: extra?.photoUrl ?? null,
+          shareToFeed: Boolean(extra?.shareToFeed),
+          caption: extra?.caption || `${slot.name}: ${option.title}`,
+          idempotencyKey: makeIdempotencyKey(),
+        }),
+      });
+
+      const body = (await res.json().catch(() => ({}))) as {
+        log?: MealLogItem;
+        error?: string;
+      };
+
+      if (!res.ok || !body.log) {
+        setData(previousSnapshot);
+        triggerHaptic("error");
+        setErrorBanner(body.error || "Não foi possível registrar a refeição.");
+        return;
+      }
+
+      setData((curr) => {
+        if (!curr) return curr;
+        const replaced = curr.logs.map((l) => (l.id === tempId ? body.log! : l));
+        return {
+          ...curr,
+          logs: replaced,
+          loggedSlotsCount: recalcLoggedCount(replaced, curr.plan?.slots ?? []),
+        };
+      });
+      setStatusBanner(`${slot.name} registrado!`);
+    } catch {
+      setData(previousSnapshot);
+      triggerHaptic("error");
+      setErrorBanner("Erro de rede ao registrar refeição.");
+    }
+  };
+
+  const handleLogFreeMeal = async () => {
+    if (!data || submitting) return;
+    setErrorBanner(null);
+    setStatusBanner(null);
+
+    if (!data.isToday) {
+      triggerHaptic("error");
+      setErrorBanner("Volte para Hoje para registrar sua Refeição Livre.");
+      return;
+    }
+
+    if (!data.paired) {
+      triggerHaptic("error");
+      setErrorBanner("Conecte seu par no Perfil para registrar refeições.");
+      return;
+    }
+
+    const titleText = freeTitle.trim() || "Refeição Livre";
+    const tempId = `temp-${makeIdempotencyKey()}`;
+    const optimisticLog: MealLogItem = {
+      id: tempId,
+      slotId: null,
+      optionId: null,
+      customTitle: titleText,
+      isFreeMeal: true,
+      photoUrl,
+      loggedDate: data.date,
+      createdAt: new Date().toISOString(),
+    };
+
+    const previousSnapshot = data;
+    setSubmitting(true);
+    setData({
+      ...data,
+      logs: [...data.logs, optimisticLog],
+      freeMealsUsedThisWeek: data.freeMealsUsedThisWeek + 1,
+    });
+    triggerHaptic("confirm");
+
+    try {
+      const res = await fetch("/api/diet/logs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          isFreeMeal: true,
+          customTitle: titleText,
+          photoUrl,
+          shareToFeed,
+          caption: caption.trim() || titleText,
+          idempotencyKey: makeIdempotencyKey(),
+        }),
+      });
+
+      const body = (await res.json().catch(() => ({}))) as {
+        log?: MealLogItem;
+        error?: string;
+      };
+
+      if (!res.ok || !body.log) {
+        setData(previousSnapshot);
+        triggerHaptic("error");
+        setErrorBanner(body.error || "Não foi possível salvar a Refeição Livre.");
+        setSubmitting(false);
+        return;
+      }
+
+      setData((curr) =>
+        curr
+          ? {
+              ...curr,
+              logs: curr.logs.map((l) => (l.id === tempId ? body.log! : l)),
+            }
+          : curr
+      );
+      setSheetOpen(false);
+      setStatusBanner("Refeição Livre registrada!");
+    } catch {
+      setData(previousSnapshot);
+      triggerHaptic("error");
+      setErrorBanner("Falha de conexão ao salvar Refeição Livre.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleDeleteLog = async (log: MealLogItem) => {
+    if (!data || log.id.startsWith("temp-")) return;
+    setErrorBanner(null);
+    setStatusBanner(null);
+
+    const previousSnapshot = data;
+    const nextLogs = data.logs.filter((l) => l.id !== log.id);
+    setData({
+      ...data,
+      logs: nextLogs,
+      loggedSlotsCount: recalcLoggedCount(nextLogs, data.plan?.slots ?? []),
+      freeMealsUsedThisWeek: log.isFreeMeal
+        ? Math.max(0, data.freeMealsUsedThisWeek - 1)
+        : data.freeMealsUsedThisWeek,
+    });
+    triggerHaptic("light");
+
+    try {
+      const res = await fetch(
+        `/api/diet/logs?id=${encodeURIComponent(log.id)}`,
+        { method: "DELETE" }
+      );
+      if (!res.ok) {
+        setData(previousSnapshot);
+        triggerHaptic("error");
+        setErrorBanner("Não foi possível desfazer este registro.");
+        return;
+      }
+      setStatusBanner("Registro removido.");
+    } catch {
+      setData(previousSnapshot);
+      triggerHaptic("error");
+      setErrorBanner("Falha de rede ao desfazer registro.");
+    }
+  };
+
+  const openOptionSheet = (slot: MealSlotItem, option: MealOptionItem) => {
+    triggerHaptic("light");
+    setSheetMode("option");
+    setActiveSlot(slot);
+    setActiveOption(option);
+    setCaption(`${slot.name}: ${option.title}`);
+    setPhotoUrl(null);
+    setShareToFeed(Boolean(data?.paired));
+    setSheetOpen(true);
+  };
+
+  const openFreeMealSheet = () => {
+    triggerHaptic("light");
+    setSheetMode("free");
+    setActiveSlot(null);
+    setActiveOption(null);
+    setFreeTitle("Refeição Livre");
+    setCaption("");
+    setPhotoUrl(null);
+    setShareToFeed(Boolean(data?.paired));
+    setSheetOpen(true);
+  };
+
+  const handlePhotoSelected = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+
+    setErrorBanner(null);
+    setPhotoUploading(true);
+    try {
+      const uploaded = await uploadCouplePhoto(file);
+      setPhotoUrl(uploaded.url);
+      triggerHaptic("confirm");
+    } catch (err) {
+      triggerHaptic("error");
+      setErrorBanner(err instanceof Error ? err.message : "Erro ao enviar foto.");
+    } finally {
+      setPhotoUploading(false);
+    }
+  };
+
+  const settingsLink = (
+    <Link
+      href="/perfil"
+      aria-label="Perfil e plano alimentar"
+      onClick={() => triggerHaptic("light")}
+      className="pressable-touch flex h-11 w-11 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--surface-2)] text-[var(--text-primary)]"
+    >
+      <AppIcon name="settings" size={20} />
+    </Link>
+  );
+
+  return (
+    <div>
+      <StickyHeader
+        title="Dieta"
+        subtitle={
+          data
+            ? `${data.loggedSlotsCount}/${data.totalActiveSlots} refeições · Meta ${data.requiredSlotsForCompletion}`
+            : "Plano alimentar diário"
+        }
+        rightAction={settingsLink}
+      />
+
+      <div className="space-y-4 px-4 pt-2">
+        {/* Day Selector (< localDate >) */}
+        <div className="flex items-center justify-between gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-2)] p-1.5">
+          <button
+            type="button"
+            aria-label="Dia anterior"
+            disabled={!data || loading}
+            onClick={() => {
+              if (!data) return;
+              triggerHaptic("light");
+              setSelectedDate(shiftIsoDate(data.date, -1));
+            }}
+            className="pressable-touch flex h-11 w-11 cursor-pointer items-center justify-center rounded-full text-[var(--text-primary)] hover:bg-[var(--surface-3)] disabled:opacity-40"
+          >
+            <AppIcon name="chevronLeft" size={20} />
+          </button>
+
+          <button
+            type="button"
+            disabled={!data || data.isToday}
+            onClick={() => {
+              if (!data) return;
+              triggerHaptic("light");
+              setSelectedDate(data.localDate);
+            }}
+            className="min-h-[44px] flex-1 cursor-pointer rounded-full px-3 text-center text-[15px] font-semibold text-[var(--text-primary)] disabled:cursor-default"
+          >
+            {data ? (
+              <span>
+                {formatDaySelectorLabel(data.date, data.localDate)}{" "}
+                <span className="font-lcd text-[12px] font-normal text-[var(--text-secondary)]">
+                  ({data.date})
+                </span>
+              </span>
+            ) : (
+              "Carregando..."
+            )}
+          </button>
+
+          <button
+            type="button"
+            aria-label="Próximo dia"
+            disabled={!data || loading || data.isToday}
+            onClick={() => {
+              if (!data || data.isToday) return;
+              triggerHaptic("light");
+              setSelectedDate(shiftIsoDate(data.date, 1));
+            }}
+            className="pressable-touch flex h-11 w-11 cursor-pointer items-center justify-center rounded-full text-[var(--text-primary)] hover:bg-[var(--surface-3)] disabled:opacity-30"
+          >
+            <AppIcon name="chevronRight" size={20} />
+          </button>
+        </div>
+
+        {errorBanner && (
+          <div
+            role="alert"
+            className="rounded-2xl border border-[var(--status-danger-border)] bg-[var(--status-danger-soft)] px-4 py-3 text-[13px] font-medium text-[var(--status-danger)]"
+          >
+            {errorBanner}
+          </div>
+        )}
+
+        {statusBanner && (
+          <div
+            role="status"
+            className="rounded-2xl border border-[var(--accent-mint-border)] bg-[var(--status-success-soft)] px-4 py-3 text-[13px] font-medium text-[var(--status-success)]"
+          >
+            {statusBanner}
+          </div>
+        )}
+
+        {loading && !data ? (
+          <div className="space-y-4">
+            <SkeletonCard />
+            <SkeletonCard />
+            <SkeletonCard />
+          </div>
+        ) : data ? (
+          <>
+            {!data.paired && (
+              <GroupedSection>
+                <Link
+                  href="/perfil"
+                  className="flex min-h-[52px] items-center justify-between gap-3 px-4 py-3"
+                >
+                  <div>
+                    <p className="text-[14px] font-semibold text-[var(--text-primary)]">
+                      Conecte seu par para registrar
+                    </p>
+                    <p className="text-[12px] text-[var(--text-secondary)]">
+                      Vá ao Perfil para gerar ou inserir o código do casal.
+                    </p>
+                  </div>
+                  <AppIcon name="chevronRight" size={18} />
+                </Link>
+              </GroupedSection>
+            )}
+
+            {!data.isToday && (
+              <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-2)] px-4 py-2.5 text-center text-[12px] font-medium text-[var(--text-secondary)]">
+                Visualizando histórico de {data.date}. Volte para Hoje para registrar novas refeições.
+              </div>
+            )}
+
+            {/* Refeição Livre Weekly Tracker */}
+            <div className="opal-ambient-card flex items-center justify-between gap-3 p-4">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <AppIcon
+                    name="flame"
+                    filled={data.freeMealsUsedThisWeek > 0}
+                    size={16}
+                    className="text-[var(--accent-peach)]"
+                  />
+                  <h2 className="text-[15px] font-bold text-[var(--text-primary)]">
+                    Refeição Livre
+                  </h2>
+                </div>
+                <p className="mt-0.5 text-[12px] text-[var(--text-secondary)]">
+                  Usadas na semana:{" "}
+                  <span className="font-lcd font-semibold text-[var(--text-primary)]">
+                    {data.freeMealsUsedThisWeek}/{data.weeklyFreeMealsLimit}
+                  </span>
+                </p>
+              </div>
+
+              <button
+                type="button"
+                disabled={!data.isToday || !data.paired}
+                onClick={openFreeMealSheet}
+                className="pressable-touch flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--accent-mint-border)] bg-[var(--accent-mint-soft)] px-4 text-[13px] font-semibold text-[var(--accent-mint-text)] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <AppIcon name="plus" size={15} />
+                <span>Registrar livre</span>
+              </button>
+            </div>
+
+            {/* Free Meals Logged on Selected Date */}
+            {data.logs.some((l) => l.isFreeMeal) && (
+              <GroupedSection title="Refeições livres do dia">
+                {data.logs
+                  .filter((l) => l.isFreeMeal)
+                  .map((log) => (
+                    <div
+                      key={log.id}
+                      className="flex items-center justify-between gap-3 px-4 py-3"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[14px] font-semibold text-[var(--text-primary)]">
+                          {log.customTitle || "Refeição Livre"}
+                        </p>
+                        {log.photoUrl && (
+                          <img
+                            src={log.photoUrl}
+                            alt={log.customTitle || "Foto da refeição"}
+                            loading="lazy"
+                            decoding="async"
+                            className="mt-2 h-24 w-36 rounded-xl object-cover"
+                          />
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteLog(log)}
+                        className="flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1 rounded-full px-3 text-[12px] font-semibold text-[var(--status-danger)] hover:bg-[var(--surface-3)]"
+                      >
+                        <AppIcon name="trash" size={14} />
+                        <span>Desfazer</span>
+                      </button>
+                    </div>
+                  ))}
+              </GroupedSection>
+            )}
+
+            {/* Meal Slots */}
+            {!data.plan || data.plan.slots.length === 0 ? (
+              <GroupedSection title="Plano alimentar">
+                <div className="space-y-3 p-5 text-center">
+                  <p className="text-[14px] text-[var(--text-secondary)]">
+                    Nenhuma refeição configurada no plano ativo ainda.
+                  </p>
+                  <Link
+                    href="/perfil"
+                    className="inline-flex min-h-[44px] items-center justify-center rounded-full bg-[var(--accent-solid-bg)] px-5 text-[14px] font-semibold text-[var(--accent-solid-fg)]"
+                  >
+                    Importar dieta no Perfil
+                  </Link>
+                </div>
+              </GroupedSection>
+            ) : (
+              data.plan.slots.map((slot) => {
+                const slotLogs = data.logs.filter(
+                  (l) => !l.isFreeMeal && l.slotId === slot.id
+                );
+                const isDone = slotLogs.length > 0;
+
+                return (
+                  <GroupedSection
+                    key={slot.id}
+                    title={slot.name}
+                    rightLabel={
+                      isDone ? (
+                        <span className="inline-flex items-center gap-1 text-[var(--status-success)]">
+                          <AppIcon name="checkCircle" filled size={14} />
+                          <span>Concluída</span>
+                        </span>
+                      ) : (
+                        slot.timeHint ?? `${slot.options.length} opções`
+                      )
+                    }
+                  >
+                    {slotLogs.map((log) => (
+                      <div
+                        key={log.id}
+                        className="flex items-center justify-between gap-3 bg-[var(--status-success-soft)]/50 px-4 py-3"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2">
+                            <AppIcon
+                              name="checkCircle"
+                              filled
+                              size={16}
+                              className="shrink-0 text-[var(--status-success)]"
+                            />
+                            <span className="truncate text-[14px] font-semibold text-[var(--text-primary)]">
+                              {log.customTitle ||
+                                slot.options.find((o) => o.id === log.optionId)
+                                  ?.title ||
+                                "Refeição registrada"}
+                            </span>
+                          </div>
+                          {log.photoUrl && (
+                            <img
+                              src={log.photoUrl}
+                              alt={log.customTitle ?? slot.name}
+                              loading="lazy"
+                              decoding="async"
+                              className="mt-2 h-24 w-36 rounded-xl object-cover"
+                            />
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteLog(log)}
+                          className="flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1 rounded-full px-3 text-[12px] font-semibold text-[var(--status-danger)] hover:bg-[var(--surface-3)]"
+                        >
+                          <AppIcon name="trash" size={14} />
+                          <span>Desfazer</span>
+                        </button>
+                      </div>
+                    ))}
+
+                    {slot.options.map((opt) => {
+                      const alreadySelected = slotLogs.some(
+                        (l) => l.optionId === opt.id
+                      );
+
+                      return (
+                        <div
+                          key={opt.id}
+                          className="flex items-start gap-2 px-4 py-3"
+                        >
+                          <button
+                            type="button"
+                            disabled={!data.isToday || !data.paired}
+                            onClick={() => void handleQuickLogOption(slot, opt)}
+                            className="pressable-touch min-h-[44px] flex-1 cursor-pointer text-left disabled:cursor-default"
+                          >
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-[15px] font-semibold text-[var(--text-primary)]">
+                                {opt.title}
+                              </span>
+                              {opt.estCalories !== null && opt.estCalories > 0 && (
+                                <span className="font-lcd rounded-full bg-[var(--surface-3)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
+                                  {opt.estCalories} kcal
+                                </span>
+                              )}
+                              {alreadySelected && (
+                                <span className="rounded-full bg-[var(--accent-mint-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent-mint-text)]">
+                                  Marcada
+                                </span>
+                              )}
+                            </div>
+
+                            <ul className="mt-1 space-y-0.5">
+                              {opt.items.map((item, idx) => (
+                                <li
+                                  key={idx}
+                                  className="text-[13px] leading-snug text-[var(--text-secondary)]"
+                                >
+                                  • {item}
+                                </li>
+                              ))}
+                            </ul>
+                          </button>
+
+                          {data.isToday && data.paired && (
+                            <button
+                              type="button"
+                              aria-label={`Registrar ${opt.title} com foto`}
+                              onClick={() => openOptionSheet(slot, opt)}
+                              className="pressable-touch flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--surface-3)] text-[var(--text-secondary)] hover:text-[var(--accent-mint-text)]"
+                            >
+                              <AppIcon name="camera" size={18} />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </GroupedSection>
+                );
+              })
+            )}
+          </>
+        ) : null}
+      </div>
+
+      {/* Optional Photo + ShareToFeed / Free Meal Sheet */}
+      <SpringSheet
+        open={sheetOpen}
+        onClose={() => setSheetOpen(false)}
+        initialDetent="medium"
+        detents={["medium", "large"]}
+        title={
+          sheetMode === "free"
+            ? "Registrar Refeição Livre"
+            : activeOption?.title ?? "Registrar Refeição"
+        }
+        subtitle={
+          sheetMode === "free"
+            ? "Conta para sua meta de hoje dentro do limite semanal"
+            : activeSlot?.name
+        }
+      >
+        <div className="space-y-4">
+          {sheetMode === "free" && (
+            <GroupedSection title="O que você comeu?">
+              <div className="px-4 py-2">
+                <input
+                  type="text"
+                  maxLength={160}
+                  value={freeTitle}
+                  onChange={(e) => setFreeTitle(e.target.value)}
+                  placeholder="Ex: Hambúrguer artesanal, pizza..."
+                  className="min-h-[44px] w-full bg-transparent text-[15px] text-[var(--text-primary)] focus:outline-none"
+                />
+              </div>
+            </GroupedSection>
+          )}
+
+          <GroupedSection title="Foto e legenda no Tandem">
+            <div className="px-4 py-2">
+              <input
+                type="text"
+                maxLength={500}
+                value={caption}
+                onChange={(e) => setCaption(e.target.value)}
+                placeholder="Legenda opcional para o feed..."
+                className="min-h-[44px] w-full bg-transparent text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-3 px-4 py-3">
+              <label className="pressable-touch inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-3)] px-4 text-[13px] font-semibold text-[var(--text-primary)]">
+                <AppIcon name="camera" size={16} />
+                <span>
+                  {photoUploading
+                    ? "Enviando foto..."
+                    : photoUrl
+                      ? "Trocar foto"
+                      : "Adicionar foto"}
+                </span>
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp,image/avif"
+                  onChange={handlePhotoSelected}
+                  className="sr-only"
+                />
+              </label>
+
+              {photoUrl && (
+                <button
+                  type="button"
+                  onClick={() => setPhotoUrl(null)}
+                  className="min-h-[44px] cursor-pointer px-3 text-[13px] font-medium text-[var(--status-danger)]"
+                >
+                  Remover
+                </button>
+              )}
+            </div>
+
+            {photoUrl && (
+              <div className="px-4 pb-3">
+                <img
+                  src={photoUrl}
+                  alt="Prévia da refeição"
+                  loading="lazy"
+                  decoding="async"
+                  className="max-h-48 w-full rounded-2xl object-cover"
+                />
+              </div>
+            )}
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={shareToFeed}
+              onClick={() => {
+                triggerHaptic("light");
+                setShareToFeed((prev) => !prev);
+              }}
+              className="flex min-h-[52px] w-full cursor-pointer items-center justify-between gap-3 px-4 py-3 text-left"
+            >
+              <span className="text-[14px] font-semibold text-[var(--text-primary)]">
+                Compartilhar no Tandem
+              </span>
+              <span
+                className={`flex h-7 w-12 shrink-0 items-center rounded-full p-1 transition-colors ${
+                  shareToFeed
+                    ? "justify-end bg-[var(--accent-mint)]"
+                    : "justify-start bg-[var(--surface-3)]"
+                }`}
+              >
+                <span className="h-5 w-5 rounded-full bg-[var(--surface-1)] shadow-sm" />
+              </span>
+            </button>
+          </GroupedSection>
+
+          <button
+            type="button"
+            disabled={submitting || photoUploading}
+            onClick={() => {
+              if (sheetMode === "free") {
+                void handleLogFreeMeal();
+              } else if (activeSlot && activeOption) {
+                setSheetOpen(false);
+                void handleQuickLogOption(activeSlot, activeOption, {
+                  photoUrl,
+                  shareToFeed,
+                  caption: caption.trim() || null,
+                });
+              }
+            }}
+            className="opal-bottom-lit-pill pressable-touch flex min-h-[52px] w-full cursor-pointer items-center justify-center gap-2 rounded-full px-5 text-[15px] font-semibold disabled:opacity-60"
+          >
+            <AppIcon name="checkCircle" filled size={18} />
+            <span>{submitting ? "Registrando..." : "Confirmar refeição"}</span>
+          </button>
+        </div>
+      </SpringSheet>
+    </div>
+  );
+}
+

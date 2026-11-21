@@ -1,0 +1,971 @@
+"use client";
+
+import { useRouter } from "next/navigation";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  SAMPLE_DIET_TEXT,
+  SAMPLE_WORKOUT_TEXT,
+  arrayBufferToBase64,
+  consumeParseSseStream,
+  urlBase64ToUint8Array,
+} from "@/app/(auth)/onboarding/onboarding-helpers";
+import { AppIcon } from "@/components/ui/AppIcon";
+import { GroupedRow, GroupedSection } from "@/components/ui/GroupedSection";
+import { SkeletonCard } from "@/components/ui/Skeleton";
+import { SpringSheet } from "@/components/ui/SpringSheet";
+import { StickyHeader } from "@/components/ui/StickyHeader";
+import type { ParsedDietPlan, ParsedWorkoutRoutine } from "@/lib/ai/schemas";
+import { triggerHaptic } from "@/lib/haptics";
+import type {
+  DietDayResponse,
+  MeProfileResponse,
+  WorkoutRoutineResponse,
+} from "@/lib/types/app";
+
+const DEFAULT_MEAL_REMINDERS = ["09:00", "12:30", "16:00", "20:00"];
+const HH_MM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
+
+export default function PerfilPage() {
+  const router = useRouter();
+  const [loading, setLoading] = useState(true);
+  const [profile, setProfile] = useState<MeProfileResponse | null>(null);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [statusBanner, setStatusBanner] = useState<string | null>(null);
+
+  // Pairing state
+  const [generatedCode, setGeneratedCode] = useState<string | null>(null);
+  const [joinCodeInput, setJoinCodeInput] = useState("");
+  const [pairingBusy, setPairingBusy] = useState(false);
+
+  // Editable preferences
+  const [timezone, setTimezone] = useState("America/Sao_Paulo");
+  const [waterGoalMl, setWaterGoalMl] = useState("2000");
+  const [kcalTarget, setKcalTarget] = useState("");
+  const [mealReminders, setMealReminders] = useState<string[]>(
+    DEFAULT_MEAL_REMINDERS
+  );
+  const [newReminderTime, setNewReminderTime] = useState("10:30");
+  const [streakWarningHour, setStreakWarningHour] = useState(20);
+  const [pushPartnerEvents, setPushPartnerEvents] = useState(true);
+  const [savingPrefs, setSavingPrefs] = useState(false);
+
+  // Web Push state
+  const [pushConfigured, setPushConfigured] = useState(false);
+  const [pushVapidKey, setPushVapidKey] = useState<string | null>(null);
+  const [pushSubscribed, setPushSubscribed] = useState(false);
+  const [pushBusy, setPushBusy] = useState(false);
+
+  // Plan re-import sheet
+  const [importSheetMode, setImportSheetMode] = useState<
+    "diet" | "workout" | null
+  >(null);
+  const [dietRawText, setDietRawText] = useState("");
+  const [workoutRawText, setWorkoutRawText] = useState("");
+  const [streamBuffer, setStreamBuffer] = useState("");
+  const [parsingPlan, setParsingPlan] = useState(false);
+  const [parsedDiet, setParsedDiet] = useState<ParsedDietPlan | null>(null);
+  const [parsedWorkout, setParsedWorkout] =
+    useState<ParsedWorkoutRoutine | null>(null);
+  const [committingPlan, setCommittingPlan] = useState(false);
+  const abortRef = useRef<AbortController | null>(null);
+
+  const [loggingOut, setLoggingOut] = useState(false);
+
+  const loadAll = useCallback(async () => {
+    try {
+      const [meRes, pushRes, dietRes, routineRes] = await Promise.all([
+        fetch("/api/auth/me", { cache: "no-store" }),
+        fetch("/api/push/subscribe", { cache: "no-store" }),
+        fetch("/api/diet/logs", { cache: "no-store" }),
+        fetch("/api/workouts/routine", { cache: "no-store" }),
+      ]);
+
+      if (meRes.status === 401) {
+        router.replace("/login");
+        return;
+      }
+      if (!meRes.ok) {
+        setErrorBanner("Não foi possível carregar seu perfil.");
+        return;
+      }
+
+      const meJson = (await meRes.json()) as MeProfileResponse;
+      setProfile(meJson);
+      setTimezone(meJson.user.timezone || "America/Sao_Paulo");
+      setWaterGoalMl(String(meJson.user.dailyWaterGoalMl || 2000));
+      setKcalTarget(
+        meJson.user.dailyKcalTarget ? String(meJson.user.dailyKcalTarget) : ""
+      );
+
+      const prefs = meJson.user.notificationPrefs ?? {};
+      if (Array.isArray(prefs.mealReminders)) {
+        setMealReminders(
+          prefs.mealReminders.filter((t): t is string => HH_MM_RE.test(t))
+        );
+      }
+      if (
+        typeof prefs.streakWarningHour === "number" &&
+        Number.isInteger(prefs.streakWarningHour)
+      ) {
+        setStreakWarningHour(prefs.streakWarningHour);
+      }
+      if (typeof prefs.pushPartnerEvents === "boolean") {
+        setPushPartnerEvents(prefs.pushPartnerEvents);
+      }
+
+      if (pushRes.ok) {
+        const pushJson = (await pushRes.json()) as {
+          configured?: boolean;
+          vapidPublicKey?: string | null;
+          subscriptionCount?: number;
+        };
+        setPushConfigured(Boolean(pushJson.configured));
+        setPushVapidKey(pushJson.vapidPublicKey ?? null);
+        setPushSubscribed((pushJson.subscriptionCount ?? 0) > 0);
+      }
+
+      if (dietRes.ok) {
+        const dietJson = (await dietRes.json()) as DietDayResponse;
+        if (dietJson.plan?.rawText) {
+          setDietRawText(dietJson.plan.rawText);
+        }
+      }
+
+      if (routineRes.ok) {
+        const routineJson = (await routineRes.json()) as WorkoutRoutineResponse;
+        if (routineJson.routine?.rawText) {
+          setWorkoutRawText(routineJson.routine.rawText);
+        }
+      }
+    } catch {
+      setErrorBanner("Falha de conexão ao carregar configurações.");
+    } finally {
+      setLoading(false);
+    }
+  }, [router]);
+
+  useEffect(() => {
+    void loadAll();
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, [loadAll]);
+
+  const handleSavePrefs = async () => {
+    if (savingPrefs) return;
+    setErrorBanner(null);
+    setStatusBanner(null);
+
+    const waterNum = Number.parseInt(waterGoalMl, 10);
+    if (!Number.isFinite(waterNum) || waterNum < 250 || waterNum > 10_000) {
+      triggerHaptic("error");
+      setErrorBanner("Meta de água deve ficar entre 250 ml e 10.000 ml.");
+      return;
+    }
+
+    let parsedKcal: number | null = null;
+    if (kcalTarget.trim() !== "") {
+      const k = Number.parseInt(kcalTarget.trim(), 10);
+      if (!Number.isFinite(k) || k < 500 || k > 10_000) {
+        triggerHaptic("error");
+        setErrorBanner("Meta calórica opcional deve ficar entre 500 e 10.000 kcal.");
+        return;
+      }
+      parsedKcal = k;
+    }
+
+    setSavingPrefs(true);
+    triggerHaptic("light");
+
+    try {
+      const res = await fetch("/api/auth/me", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          timezone: timezone.trim() || "America/Sao_Paulo",
+          dailyWaterGoalMl: waterNum,
+          dailyKcalTarget: parsedKcal,
+          notificationPrefs: {
+            mealReminders,
+            streakWarningHour,
+            pushPartnerEvents,
+          },
+        }),
+      });
+
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        triggerHaptic("error");
+        setErrorBanner(body.error || "Não foi possível salvar preferências.");
+        setSavingPrefs(false);
+        return;
+      }
+
+      triggerHaptic("confirm");
+      setStatusBanner("Preferências salvas com sucesso!");
+    } catch {
+      triggerHaptic("error");
+      setErrorBanner("Erro de rede ao salvar preferências.");
+    } finally {
+      setSavingPrefs(false);
+    }
+  };
+
+  const handleToggleWebPush = async () => {
+    if (pushBusy) return;
+    setErrorBanner(null);
+    setStatusBanner(null);
+
+    if (
+      typeof window === "undefined" ||
+      !("Notification" in window) ||
+      !("serviceWorker" in navigator)
+    ) {
+      setErrorBanner("Notificações Web Push não são suportadas neste navegador.");
+      return;
+    }
+
+    if (!pushConfigured || !pushVapidKey) {
+      setErrorBanner("Chaves VAPID não configuradas no servidor.");
+      return;
+    }
+
+    setPushBusy(true);
+    triggerHaptic("light");
+
+    try {
+      const registration = await navigator.serviceWorker.ready;
+      const existing = await registration.pushManager.getSubscription();
+
+      if (pushSubscribed) {
+        if (existing) {
+          await fetch("/api/push/subscribe", {
+            method: "DELETE",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ endpoint: existing.endpoint }),
+          });
+          await existing.unsubscribe().catch(() => undefined);
+        }
+        setPushSubscribed(false);
+        triggerHaptic("confirm");
+        setStatusBanner("Notificações Web Push desativadas neste aparelho.");
+        return;
+      }
+
+      const permission = await Notification.requestPermission();
+      if (permission !== "granted") {
+        triggerHaptic("error");
+        setErrorBanner("Permissão de notificação negada no navegador.");
+        return;
+      }
+
+      const subscription =
+        existing ??
+        (await registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(
+            pushVapidKey
+          ) as unknown as BufferSource,
+        }));
+
+      const p256dhBuf = subscription.getKey("p256dh");
+      const authBuf = subscription.getKey("auth");
+      if (!p256dhBuf || !authBuf) {
+        setErrorBanner("Chaves da inscrição push indisponíveis.");
+        return;
+      }
+
+      const res = await fetch("/api/push/subscribe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          endpoint: subscription.endpoint,
+          keys: {
+            p256dh: arrayBufferToBase64(p256dhBuf),
+            auth: arrayBufferToBase64(authBuf),
+          },
+        }),
+      });
+
+      if (!res.ok) {
+        triggerHaptic("error");
+        setErrorBanner("Não foi possível salvar inscrição push.");
+        return;
+      }
+
+      setPushSubscribed(true);
+      triggerHaptic("confirm");
+      setStatusBanner("Notificações Web Push ativadas!");
+    } catch {
+      triggerHaptic("error");
+      setErrorBanner("Falha ao atualizar assinatura push.");
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const handleCreatePairCode = async () => {
+    if (pairingBusy) return;
+    setErrorBanner(null);
+    setStatusBanner(null);
+    setPairingBusy(true);
+    triggerHaptic("light");
+
+    try {
+      const res = await fetch("/api/couple/pair", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "create" }),
+      });
+      const body = (await res.json().catch(() => ({}))) as {
+        inviteCode?: string;
+        error?: string;
+      };
+
+      if (!res.ok) {
+        triggerHaptic("error");
+        setErrorBanner(body.error || "Não foi possível gerar código.");
+        return;
+      }
+
+      setGeneratedCode(body.inviteCode ?? null);
+      triggerHaptic("confirm");
+      setStatusBanner("Código criado! Envie para seu par conectar.");
+      void loadAll();
+    } catch {
+      triggerHaptic("error");
+      setErrorBanner("Erro de rede ao gerar código.");
+    } finally {
+      setPairingBusy(false);
+    }
+  };
+
+  const handleJoinPairCode = async () => {
+    const clean = joinCodeInput.trim().toUpperCase();
+    if (clean.length < 6 || pairingBusy) {
+      triggerHaptic("error");
+      setErrorBanner("Digite o código completo (mínimo 6 caracteres).");
+      return;
+    }
+
+    setErrorBanner(null);
+    setStatusBanner(null);
+    setPairingBusy(true);
+    triggerHaptic("light");
+
+    try {
+      const res = await fetch("/api/couple/pair", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "join", inviteCode: clean }),
+      });
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        triggerHaptic("error");
+        setErrorBanner(body.error || "Código inválido.");
+        return;
+      }
+      triggerHaptic("confirm");
+      setStatusBanner("Casal conectado!");
+      void loadAll();
+    } catch {
+      triggerHaptic("error");
+      setErrorBanner("Erro de rede ao conectar casal.");
+    } finally {
+      setPairingBusy(false);
+    }
+  };
+
+  const handleParseReimport = async () => {
+    if (!importSheetMode || parsingPlan) return;
+    const raw =
+      importSheetMode === "diet" ? dietRawText.trim() : workoutRawText.trim();
+    if (!raw) {
+      triggerHaptic("error");
+      setErrorBanner("Cole o texto antes de analisar.");
+      return;
+    }
+
+    setErrorBanner(null);
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    setParsingPlan(true);
+    setStreamBuffer("");
+    if (importSheetMode === "diet") {
+      setParsedDiet(null);
+    } else {
+      setParsedWorkout(null);
+    }
+
+    try {
+      if (importSheetMode === "diet") {
+        await consumeParseSseStream<ParsedDietPlan>({
+          url: "/api/onboarding/parse-diet",
+          rawText: raw,
+          signal: controller.signal,
+          onChunk: (c) => setStreamBuffer((prev) => prev + c),
+          onParsed: (plan) => setParsedDiet(plan),
+          onDone: () => triggerHaptic("confirm"),
+        });
+      } else {
+        await consumeParseSseStream<ParsedWorkoutRoutine>({
+          url: "/api/onboarding/parse-workout",
+          rawText: raw,
+          signal: controller.signal,
+          onChunk: (c) => setStreamBuffer((prev) => prev + c),
+          onParsed: (routine) => setParsedWorkout(routine),
+          onDone: () => triggerHaptic("confirm"),
+        });
+      }
+    } catch (err) {
+      if ((err as Error).name !== "AbortError") {
+        triggerHaptic("error");
+        setErrorBanner(
+          err instanceof Error ? err.message : "Erro ao interpretar texto."
+        );
+      }
+    } finally {
+      setParsingPlan(false);
+    }
+  };
+
+  const handleCommitReimport = async () => {
+    if (!importSheetMode || committingPlan) return;
+    if (importSheetMode === "diet" && !parsedDiet) return;
+    if (importSheetMode === "workout" && !parsedWorkout) return;
+
+    setCommittingPlan(true);
+    setErrorBanner(null);
+    triggerHaptic("light");
+
+    try {
+      const payload =
+        importSheetMode === "diet"
+          ? { dietPlan: parsedDiet, rawDietText: dietRawText }
+          : { workoutRoutine: parsedWorkout, rawWorkoutText: workoutRawText };
+
+      const res = await fetch("/api/onboarding/commit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        triggerHaptic("error");
+        setErrorBanner(body.error || "Não foi possível atualizar o plano.");
+        setCommittingPlan(false);
+        return;
+      }
+
+      triggerHaptic("confirm");
+      setImportSheetMode(null);
+      setStatusBanner(
+        importSheetMode === "diet"
+          ? "Dieta atualizada! Seu histórico foi preservado."
+          : "Treino atualizado! Seu histórico foi preservado."
+      );
+      void loadAll();
+    } catch {
+      triggerHaptic("error");
+      setErrorBanner("Falha de rede ao salvar novo plano.");
+    } finally {
+      setCommittingPlan(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    if (loggingOut) return;
+    setLoggingOut(true);
+    triggerHaptic("light");
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } finally {
+      router.replace("/login");
+      router.refresh();
+    }
+  };
+
+  return (
+    <div>
+      <StickyHeader title="Perfil" showBack backHref="/" />
+
+      <div className="space-y-5 px-4 pt-2">
+        {errorBanner && (
+          <div
+            role="alert"
+            className="rounded-2xl border border-[var(--status-danger-border)] bg-[var(--status-danger-soft)] px-4 py-3 text-[13px] font-medium text-[var(--status-danger)]"
+          >
+            {errorBanner}
+          </div>
+        )}
+
+        {statusBanner && (
+          <div
+            role="status"
+            className="rounded-2xl border border-[var(--accent-mint-border)] bg-[var(--status-success-soft)] px-4 py-3 text-[13px] font-medium text-[var(--status-success)]"
+          >
+            {statusBanner}
+          </div>
+        )}
+
+        {loading && !profile ? (
+          <div className="space-y-4">
+            <SkeletonCard />
+            <SkeletonCard />
+            <SkeletonCard />
+          </div>
+        ) : profile ? (
+          <>
+            {/* Account & Couple Pairing */}
+            <GroupedSection title="Conta e Casal">
+              <GroupedRow
+                leading={<AppIcon name="user" size={18} />}
+                title={profile.user.displayName}
+                subtitle={profile.user.email}
+              />
+
+              {profile.couple?.paired && profile.couple.partner ? (
+                <GroupedRow
+                  leading={
+                    <AppIcon
+                      name="heart"
+                      filled
+                      size={18}
+                      className="text-[var(--accent-mint-text)]"
+                    />
+                  }
+                  title={`Conectado com ${profile.couple.partner.displayName ?? "seu par"}`}
+                  subtitle={
+                    <span className="font-lcd">
+                      Streak do casal: {profile.couple.coupleStreak} dias
+                    </span>
+                  }
+                />
+              ) : (
+                <div className="space-y-3 p-4">
+                  {generatedCode ? (
+                    <div className="rounded-2xl border border-[var(--accent-mint-border)] bg-[var(--accent-mint-soft)] p-3 text-center">
+                      <span className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-secondary)]">
+                        Código de convite
+                      </span>
+                      <span className="font-lcd mt-1 block text-lg font-bold tracking-[0.14em] text-[var(--text-primary)]">
+                        {generatedCode}
+                      </span>
+                    </div>
+                  ) : !profile.coupleId ? (
+                    <button
+                      type="button"
+                      disabled={pairingBusy}
+                      onClick={() => void handleCreatePairCode()}
+                      className="pressable-touch flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-[var(--accent-solid-bg)] px-4 text-[14px] font-semibold text-[var(--accent-solid-fg)] disabled:opacity-60"
+                    >
+                      <AppIcon name="heart" size={16} />
+                      <span>Gerar código para meu par</span>
+                    </button>
+                  ) : (
+                    <p className="text-[13px] text-[var(--text-secondary)]">
+                      Convite já criado. Aguardando seu par entrar com o código.
+                    </p>
+                  )}
+
+                  {!profile.coupleId && (
+                    <div className="flex items-center gap-2 pt-1">
+                      <input
+                        type="text"
+                        value={joinCodeInput}
+                        onChange={(e) =>
+                          setJoinCodeInput(e.target.value.toUpperCase())
+                        }
+                        placeholder="Código recebido..."
+                        aria-label="Código de pareamento"
+                        className="font-lcd min-h-[44px] flex-1 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-3)] px-4 text-[14px] tracking-[0.1em] text-[var(--text-primary)] placeholder:font-sans placeholder:tracking-normal focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={pairingBusy}
+                        onClick={() => void handleJoinPairCode()}
+                        className="pressable-touch min-h-[44px] cursor-pointer rounded-full border border-[var(--accent-mint-border)] bg-[var(--accent-mint-soft)] px-4 text-[13px] font-semibold text-[var(--accent-mint-text)] disabled:opacity-60"
+                      >
+                        Entrar
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </GroupedSection>
+
+            {/* Daily Goals & Timezone */}
+            <GroupedSection title="Metas e Fuso Horário">
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
+                <span className="text-[14px] font-medium text-[var(--text-primary)]">
+                  Meta de água (ml)
+                </span>
+                <input
+                  type="number"
+                  min={250}
+                  max={10000}
+                  inputMode="numeric"
+                  aria-label="Meta diária de água em ml"
+                  value={waterGoalMl}
+                  onChange={(e) => setWaterGoalMl(e.target.value)}
+                  className="font-lcd min-h-[44px] w-24 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-3)] px-3 text-right text-[14px] font-semibold text-[var(--text-primary)] focus:outline-none"
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
+                <span className="text-[14px] font-medium text-[var(--text-primary)]">
+                  Calorias (opcional)
+                </span>
+                <input
+                  type="number"
+                  min={500}
+                  max={10000}
+                  inputMode="numeric"
+                  placeholder="Qualitativa"
+                  aria-label="Meta calórica opcional"
+                  value={kcalTarget}
+                  onChange={(e) => setKcalTarget(e.target.value)}
+                  className="font-lcd min-h-[44px] w-28 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-3)] px-3 text-right text-[14px] font-semibold text-[var(--text-primary)] placeholder:font-sans placeholder:text-[var(--text-muted)] focus:outline-none"
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
+                <span className="text-[14px] font-medium text-[var(--text-primary)]">
+                  Fuso horário
+                </span>
+                <input
+                  type="text"
+                  maxLength={64}
+                  aria-label="Fuso horário IANA"
+                  value={timezone}
+                  onChange={(e) => setTimezone(e.target.value)}
+                  className="font-lcd min-h-[44px] w-44 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-3)] px-3 text-right text-[13px] text-[var(--text-primary)] focus:outline-none"
+                />
+              </div>
+            </GroupedSection>
+
+            {/* Notifications & Reminders */}
+            <GroupedSection title="Notificações e Lembretes">
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
+                <div>
+                  <p className="text-[14px] font-semibold text-[var(--text-primary)]">
+                    Web Push neste aparelho
+                  </p>
+                  <p className="text-[12px] text-[var(--text-secondary)]">
+                    {pushConfigured
+                      ? pushSubscribed
+                        ? "Inscrição ativa"
+                        : "Receba lembretes do Apollo"
+                      : "VAPID não configurado no servidor"}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={pushBusy || !pushConfigured}
+                  onClick={() => void handleToggleWebPush()}
+                  className={`pressable-touch min-h-[44px] cursor-pointer rounded-full px-4 text-[13px] font-semibold disabled:opacity-50 ${
+                    pushSubscribed
+                      ? "border border-[var(--border-hairline)] bg-[var(--surface-3)] text-[var(--text-primary)]"
+                      : "bg-[var(--accent-solid-bg)] text-[var(--accent-solid-fg)]"
+                  }`}
+                >
+                  {pushBusy ? "..." : pushSubscribed ? "Desativar" : "Ativar"}
+                </button>
+              </div>
+
+              <button
+                type="button"
+                role="switch"
+                aria-checked={pushPartnerEvents}
+                onClick={() => {
+                  triggerHaptic("light");
+                  setPushPartnerEvents((prev) => !prev);
+                }}
+                className="flex min-h-[52px] w-full cursor-pointer items-center justify-between gap-3 px-4 py-3 text-left"
+              >
+                <div>
+                  <span className="block text-[14px] font-medium text-[var(--text-primary)]">
+                    Alertas de cutucadas e feed
+                  </span>
+                  <span className="block text-[12px] text-[var(--text-secondary)]">
+                    Notificar quando seu par publicar ou cutucar
+                  </span>
+                </div>
+                <span
+                  className={`flex h-7 w-12 shrink-0 items-center rounded-full p-1 transition-colors ${
+                    pushPartnerEvents
+                      ? "justify-end bg-[var(--accent-mint)]"
+                      : "justify-start bg-[var(--surface-3)]"
+                  }`}
+                >
+                  <span className="h-5 w-5 rounded-full bg-[var(--surface-1)] shadow-sm" />
+                </span>
+              </button>
+
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
+                <label
+                  htmlFor="streak-warning-hour"
+                  className="text-[14px] font-medium text-[var(--text-primary)]"
+                >
+                  Alerta de risco do streak
+                </label>
+                <select
+                  id="streak-warning-hour"
+                  value={streakWarningHour}
+                  onChange={(e) =>
+                    setStreakWarningHour(Number.parseInt(e.target.value, 10))
+                  }
+                  className="font-lcd min-h-[44px] rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-3)] px-3 text-[14px] font-semibold text-[var(--text-primary)] focus:outline-none"
+                >
+                  {Array.from({ length: 24 }, (_, hour) => (
+                    <option key={hour} value={hour}>
+                      {String(hour).padStart(2, "0")}:00
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-3 p-4">
+                <span className="block text-[13px] font-semibold text-[var(--text-primary)]">
+                  Horários de lembrete das refeições
+                </span>
+                <div className="flex flex-wrap gap-2">
+                  {mealReminders.map((timeStr) => (
+                    <button
+                      key={timeStr}
+                      type="button"
+                      aria-label={`Remover lembrete ${timeStr}`}
+                      onClick={() => {
+                        triggerHaptic("light");
+                        setMealReminders((prev) =>
+                          prev.filter((item) => item !== timeStr)
+                        );
+                      }}
+                      className="font-lcd inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-3)] px-3.5 text-[13px] font-semibold text-[var(--text-primary)]"
+                    >
+                      <span>{timeStr}</span>
+                      <AppIcon name="close" size={13} />
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <input
+                    type="time"
+                    value={newReminderTime}
+                    onChange={(e) => setNewReminderTime(e.target.value)}
+                    aria-label="Novo horário de lembrete"
+                    className="font-lcd min-h-[44px] flex-1 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-3)] px-4 text-[14px] text-[var(--text-primary)] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!HH_MM_RE.test(newReminderTime)) return;
+                      triggerHaptic("light");
+                      setMealReminders((prev) =>
+                        Array.from(new Set([...prev, newReminderTime])).sort().slice(0, 12)
+                      );
+                    }}
+                    className="pressable-touch flex min-h-[44px] cursor-pointer items-center gap-1 rounded-full border border-[var(--accent-mint-border)] bg-[var(--accent-mint-soft)] px-4 text-[13px] font-semibold text-[var(--accent-mint-text)]"
+                  >
+                    <AppIcon name="plus" size={14} />
+                    <span>Adicionar</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-4">
+                <button
+                  type="button"
+                  disabled={savingPrefs}
+                  onClick={() => void handleSavePrefs()}
+                  className="opal-bottom-lit-pill pressable-touch flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 rounded-full px-5 text-[14px] font-semibold disabled:opacity-60"
+                >
+                  <AppIcon name="check" size={16} />
+                  <span>
+                    {savingPrefs ? "Salvando..." : "Salvar preferências"}
+                  </span>
+                </button>
+              </div>
+            </GroupedSection>
+
+            {/* Re-import Plans */}
+            <GroupedSection
+              title="Atualizar planos"
+              footer="Reimportar substitui o plano ativo preservando todo o histórico de refeições e treinos."
+            >
+              <GroupedRow
+                leading={<AppIcon name="utensils" size={18} />}
+                title="Reimportar dieta"
+                subtitle="Colar texto atualizado e reestruturar com IA"
+                trailing={<AppIcon name="chevronRight" size={18} />}
+                onClick={() => {
+                  setParsedDiet(null);
+                  setStreamBuffer("");
+                  setImportSheetMode("diet");
+                }}
+              />
+              <GroupedRow
+                leading={<AppIcon name="dumbbell" size={18} />}
+                title="Reimportar treino"
+                subtitle="Colar divisão atualizada e reestruturar com IA"
+                trailing={<AppIcon name="chevronRight" size={18} />}
+                onClick={() => {
+                  setParsedWorkout(null);
+                  setStreamBuffer("");
+                  setImportSheetMode("workout");
+                }}
+              />
+            </GroupedSection>
+
+            {/* Logout */}
+            <GroupedSection>
+              <button
+                type="button"
+                disabled={loggingOut}
+                onClick={() => void handleLogout()}
+                className="flex min-h-[52px] w-full cursor-pointer items-center justify-center gap-2 px-4 py-3 text-[15px] font-semibold text-[var(--status-danger)] hover:bg-[var(--status-danger-soft)]"
+              >
+                <AppIcon name="logout" size={18} />
+                <span>{loggingOut ? "Saindo..." : "Sair da conta"}</span>
+              </button>
+            </GroupedSection>
+          </>
+        ) : null}
+      </div>
+
+      {/* Re-import Diet / Workout Sheet */}
+      <SpringSheet
+        open={importSheetMode !== null}
+        onClose={() => {
+          abortRef.current?.abort();
+          setImportSheetMode(null);
+        }}
+        initialDetent="large"
+        detents={["medium", "large"]}
+        title={
+          importSheetMode === "diet" ? "Reimportar dieta" : "Reimportar treino"
+        }
+        subtitle="Seu histórico anterior será mantido intacto"
+      >
+        {importSheetMode && (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic("light");
+                  if (importSheetMode === "diet") {
+                    setDietRawText(SAMPLE_DIET_TEXT);
+                  } else {
+                    setWorkoutRawText(SAMPLE_WORKOUT_TEXT);
+                  }
+                }}
+                className="pressable-touch flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-3)] px-4 text-[13px] font-semibold text-[var(--accent-mint-text)]"
+              >
+                <AppIcon
+                  name={importSheetMode === "diet" ? "utensils" : "dumbbell"}
+                  size={15}
+                />
+                <span>Carregar exemplo</span>
+              </button>
+            </div>
+
+            <textarea
+              rows={8}
+              maxLength={16000}
+              value={importSheetMode === "diet" ? dietRawText : workoutRawText}
+              onChange={(e) => {
+                if (importSheetMode === "diet") {
+                  setDietRawText(e.target.value);
+                } else {
+                  setWorkoutRawText(e.target.value);
+                }
+              }}
+              aria-label={
+                importSheetMode === "diet"
+                  ? "Novo texto da dieta"
+                  : "Novo texto do treino"
+              }
+              className="w-full rounded-[22px] border border-[var(--border-hairline)] bg-[var(--surface-2)] p-4 text-[14px] leading-relaxed text-[var(--text-primary)] focus:border-[var(--accent-mint-border)] focus:outline-none"
+            />
+
+            <button
+              type="button"
+              disabled={parsingPlan}
+              onClick={() => void handleParseReimport()}
+              className="pressable-touch flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-[var(--accent-solid-bg)] px-5 text-[14px] font-semibold text-[var(--accent-solid-fg)] disabled:opacity-60"
+            >
+              <AppIcon name="bolt" size={17} />
+              <span>
+                {parsingPlan ? "Analisando com IA..." : "Analisar novo plano"}
+              </span>
+            </button>
+
+            {parsingPlan && (
+              <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-2)] p-3">
+                <p className="font-lcd max-h-24 overflow-hidden text-xs text-[var(--text-secondary)]">
+                  {streamBuffer || "Conectando stream..."}
+                </p>
+              </div>
+            )}
+
+            {importSheetMode === "diet" && parsedDiet && !parsingPlan && (
+              <div className="space-y-3">
+                <GroupedSection title="Prévia da nova dieta">
+                  {parsedDiet.slots.map((slot, idx) => (
+                    <GroupedRow
+                      key={idx}
+                      title={slot.name}
+                      subtitle={`${slot.options.length} opções`}
+                    />
+                  ))}
+                </GroupedSection>
+                <button
+                  type="button"
+                  disabled={committingPlan}
+                  onClick={() => void handleCommitReimport()}
+                  className="opal-bottom-lit-pill pressable-touch flex min-h-[52px] w-full cursor-pointer items-center justify-center gap-2 rounded-full px-5 text-[15px] font-semibold disabled:opacity-60"
+                >
+                  <AppIcon name="checkCircle" filled size={18} />
+                  <span>
+                    {committingPlan ? "Salvando..." : "Confirmar nova dieta"}
+                  </span>
+                </button>
+              </div>
+            )}
+
+            {importSheetMode === "workout" && parsedWorkout && !parsingPlan && (
+              <div className="space-y-3">
+                <GroupedSection title={parsedWorkout.name}>
+                  {parsedWorkout.days.map((day, idx) => (
+                    <GroupedRow
+                      key={idx}
+                      title={day.label}
+                      subtitle={`${day.exercises.length} exercícios`}
+                    />
+                  ))}
+                </GroupedSection>
+                <button
+                  type="button"
+                  disabled={committingPlan}
+                  onClick={() => void handleCommitReimport()}
+                  className="opal-bottom-lit-pill pressable-touch flex min-h-[52px] w-full cursor-pointer items-center justify-center gap-2 rounded-full px-5 text-[15px] font-semibold disabled:opacity-60"
+                >
+                  <AppIcon name="checkCircle" filled size={18} />
+                  <span>
+                    {committingPlan ? "Salvando..." : "Confirmar novo treino"}
+                  </span>
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </SpringSheet>
+    </div>
+  );
+}
+

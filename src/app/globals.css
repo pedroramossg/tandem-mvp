@@ -16,17 +16,33 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-.glass-surface {
+.glass-surface,
+.opal-glass {
   background: var(--surface-glass);
   backdrop-filter: blur(24px) saturate(140%);
   -webkit-backdrop-filter: blur(24px) saturate(140%);
 }
 
-.ambient-rule-card {
+.ambient-rule-card,
+.opal-ambient-card {
   background-color: var(--surface-2);
   background-image: var(--ambient-card-glow);
   border: 1px solid var(--border-hairline);
   border-radius: 24px;
+}
+
+.opal-lcd-bezel {
+  background: var(--lcd-bezel-bg);
+  border: 1px solid var(--border-hairline-strong);
+  border-radius: 24px;
+  padding: 6px;
+}
+
+.opal-lcd-screen {
+  background: var(--lcd-screen-bg);
+  color: var(--lcd-text);
+  border-radius: 18px;
+  box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.22);
 }
 
 .pressable-touch {

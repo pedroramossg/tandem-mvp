@@ -1,0 +1,257 @@
+import type { ApolloState } from "@/components/apollo/apollo-map";
+
+export interface MealOptionItem {
+  id: string;
+  title: string;
+  items: string[];
+  estCalories: number | null;
+  estProteinG: number | null;
+  estCarbsG: number | null;
+  estFatG: number | null;
+}
+
+export interface MealSlotItem {
+  id: string;
+  name: string;
+  timeHint: string | null;
+  sortOrder: number;
+  dailyLimit: number;
+  options: MealOptionItem[];
+}
+
+export interface MealLogItem {
+  id: string;
+  slotId: string | null;
+  optionId: string | null;
+  customTitle: string | null;
+  isFreeMeal: boolean;
+  photoUrl: string | null;
+  loggedDate: string;
+  createdAt: string;
+}
+
+export interface WorkoutRoutineExercise {
+  id: string;
+  name: string;
+  muscleGroup: string | null;
+  targetSets: number;
+  targetReps: string;
+  restSeconds: number;
+  isOpenSlot: boolean;
+  notes: string | null;
+}
+
+export interface WorkoutRoutineDay {
+  id: string;
+  dayOfWeek: number | null;
+  label: string;
+  focusMuscles: string[];
+  mirrorsDayId: string | null;
+  sortOrder?: number;
+  exercises: WorkoutRoutineExercise[];
+}
+
+export interface WorkoutSetRecord {
+  id: string;
+  exerciseId: string | null;
+  exerciseName: string;
+  setNumber: number;
+  isWarmup: boolean;
+  weightKg: number;
+  reps: number;
+  completed: boolean;
+}
+
+export interface WorkoutSessionRecord {
+  id: string;
+  dayId: string | null;
+  title: string;
+  startedAt: string;
+  finishedAt: string | null;
+  durationSeconds: number | null;
+  totalVolumeKg: number;
+  photoUrl: string | null;
+  notes: string | null;
+  sets: WorkoutSetRecord[];
+}
+
+export interface PreviousExerciseSet {
+  exerciseName: string;
+  setNumber: number;
+  weightKg: number;
+  reps: number;
+  sessionStartedAt: string;
+}
+
+export interface StreakWeekDay {
+  date: string;
+  label: string;
+  isToday: boolean;
+  meCompleted: boolean;
+  partnerCompleted: boolean;
+}
+
+export interface TodaySummaryResponse {
+  localDate: string;
+  dayOfWeek: number;
+  timezone: string;
+  apolloState: ApolloState;
+  user: {
+    id: string;
+    displayName: string;
+    avatarUrl: string | null;
+    dailyWaterGoalMl: number;
+    dailyKcalTarget: number | null;
+    onboardingCompleted: boolean;
+  };
+  streak: {
+    me: {
+      currentStreak: number;
+      longestStreak: number;
+      freezeTokens: number;
+      lastCompletedDate: string | null;
+      completedToday: boolean;
+    };
+    partner: {
+      id: string;
+      displayName: string;
+      avatarUrl: string | null;
+      currentStreak: number;
+      longestStreak: number;
+      freezeTokens: number;
+      lastCompletedDate: string | null;
+      completedToday: boolean;
+    } | null;
+    coupleStreak: number;
+    lastBothCompletedDate: string | null;
+    weekDays?: StreakWeekDay[];
+  };
+  diet: {
+    planId: string | null;
+    totalActiveSlots: number;
+    requiredSlotsForCompletion: number;
+    loggedSlotsCount: number;
+    freeMealsToday: number;
+    freeMealsUsedThisWeek: number;
+    weeklyFreeMealsLimit: number;
+    slots: MealSlotItem[];
+    logs: MealLogItem[];
+  };
+  water: {
+    totalMl: number;
+    goalMl: number;
+  };
+  workout: {
+    routineName: string | null;
+    hasScheduledWorkoutToday: boolean;
+    scheduledDays: WorkoutRoutineDay[];
+    finishedSessionsToday: Array<{
+      id: string;
+      dayId: string | null;
+      title: string;
+      startedAt: string;
+      finishedAt: string;
+      durationSeconds: number | null;
+      totalVolumeKg: number;
+      photoUrl: string | null;
+    }>;
+  };
+  completion: {
+    completed: boolean;
+    mealCompleted: boolean;
+    workoutCompleted: boolean;
+  };
+}
+
+export interface DietDayResponse {
+  date: string;
+  localDate: string;
+  isToday: boolean;
+  paired: boolean;
+  plan: {
+    id: string;
+    rawText: string;
+    weeklyFreeMealsLimit: number;
+    slots: MealSlotItem[];
+  } | null;
+  logs: MealLogItem[];
+  loggedSlotsCount: number;
+  totalActiveSlots: number;
+  requiredSlotsForCompletion: number;
+  freeMealsUsedThisWeek: number;
+  weeklyFreeMealsLimit: number;
+  water: {
+    totalMl: number;
+    goalMl: number;
+  };
+}
+
+export interface WorkoutRoutineResponse {
+  localDate: string;
+  dayOfWeek: number;
+  paired: boolean;
+  routine: {
+    id: string;
+    name: string;
+    rawText: string;
+    days: WorkoutRoutineDay[];
+  } | null;
+}
+
+export interface NotificationPrefs {
+  mealReminders: string[];
+  streakWarningHour: number;
+  pushPartnerEvents: boolean;
+}
+
+export interface MeProfileResponse {
+  user: {
+    id: string;
+    email: string;
+    displayName: string;
+    avatarUrl: string | null;
+    timezone: string;
+    dailyWaterGoalMl: number;
+    dailyKcalTarget: number | null;
+    notificationPrefs: Partial<NotificationPrefs>;
+    onboardingCompleted: boolean;
+    createdAt: string;
+  };
+  coupleId: string | null;
+  couple: {
+    id: string;
+    paired: boolean;
+    coupleStreak: number;
+    lastBothCompletedDate: string | null;
+    partner: {
+      id: string;
+      displayName: string | null;
+      avatarUrl: string | null;
+    } | null;
+  } | null;
+}
+
+export type ReactionType = "flame" | "clap" | "heart" | "flex";
+export type FeedPostType = "meal" | "workout" | "streak" | "chat";
+
+export interface FeedReactionSummary {
+  reaction: ReactionType;
+  count: number;
+  reactedByMe: boolean;
+}
+
+export interface FeedPostClientItem {
+  id: string;
+  coupleId: string;
+  authorId: string;
+  authorName: string;
+  authorAvatarUrl: string | null;
+  postType: FeedPostType;
+  refId: string | null;
+  caption: string | null;
+  mediaUrl: string | null;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+  reactions: FeedReactionSummary[];
+}
+

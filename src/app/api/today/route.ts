@@ -12,6 +12,7 @@ import {
   computeDayCompletion,
   getLocalDateInfo,
   normalizeDateString,
+  shiftLocalDate,
 } from "@/lib/streak/engine";
 
 const TODAY_CACHE_TTL_SECONDS = 60;
@@ -520,6 +521,52 @@ export async function GET(req: NextRequest) {
     const partnerLastCompleted = normalizeDateString(
       coupleRow?.partner_last_completed_date
     );
+    const partnerCompletedToday =
+      partnerLocalDate !== null && partnerLastCompleted === partnerLocalDate;
+    const partnerCurrentStreak = coupleRow?.partner_current_streak ?? 0;
+
+    const WEEK_SHORT_LABELS = ["S", "T", "Q", "Q", "S", "S", "D"] as const;
+    const isDateInStreakRange = (
+      dateStr: string,
+      lastDate: string | null,
+      streakLen: number,
+      completedTodayFlag: boolean,
+      refTodayDate: string
+    ): boolean => {
+      if (dateStr === refTodayDate && completedTodayFlag) {
+        return true;
+      }
+      if (!lastDate || streakLen <= 0) {
+        return false;
+      }
+      const startDate = shiftLocalDate(lastDate, -(streakLen - 1));
+      return dateStr >= startDate && dateStr <= lastDate;
+    };
+
+    const weekDays = WEEK_SHORT_LABELS.map((label, idx) => {
+      const dateStr = shiftLocalDate(dateInfo.weekStartDate, idx);
+      return {
+        date: dateStr,
+        label,
+        isToday: dateStr === dateInfo.localDate,
+        meCompleted: isDateInStreakRange(
+          dateStr,
+          myLastCompleted,
+          myCurrentStreak,
+          myCompletedToday,
+          dateInfo.localDate
+        ),
+        partnerCompleted: coupleRow?.partner_id
+          ? isDateInStreakRange(
+              dateStr,
+              partnerLastCompleted,
+              partnerCurrentStreak,
+              partnerCompletedToday,
+              partnerLocalDate ?? dateInfo.localDate
+            )
+          : false,
+      };
+    });
 
     const payload = {
       localDate: dateInfo.localDate,
@@ -548,19 +595,18 @@ export async function GET(req: NextRequest) {
               id: coupleRow.partner_id,
               displayName: coupleRow.partner_display_name ?? "Parceiro(a)",
               avatarUrl: coupleRow.partner_avatar_url,
-              currentStreak: coupleRow.partner_current_streak ?? 0,
+              currentStreak: partnerCurrentStreak,
               longestStreak: coupleRow.partner_longest_streak ?? 0,
               freezeTokens: coupleRow.partner_freeze_tokens ?? 0,
               lastCompletedDate: partnerLastCompleted,
-              completedToday:
-                partnerLocalDate !== null &&
-                partnerLastCompleted === partnerLocalDate,
+              completedToday: partnerCompletedToday,
             }
           : null,
         coupleStreak: coupleRow?.couple_streak ?? 0,
         lastBothCompletedDate: normalizeDateString(
           coupleRow?.last_both_completed_date
         ),
+        weekDays,
       },
       diet: {
         planId: dietPlanId,

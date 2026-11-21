@@ -1,7 +1,7 @@
 import type { NextRequest } from "next/server";
 import { z } from "zod";
 import { checkRateLimit } from "@/lib/cache/redis";
-import { withTransaction } from "@/lib/db/pool";
+import { query, withTransaction } from "@/lib/db/pool";
 import {
   applyRefreshedCookies,
   authenticateRequest,
@@ -98,6 +98,259 @@ type PostOutcome =
       status: 400 | 403 | 404;
       error: string;
     };
+
+const ISO_DATE_PARAM_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function isValidIsoCalendarDate(dateStr: string): boolean {
+  if (!ISO_DATE_PARAM_RE.test(dateStr)) return false;
+  const parsed = new Date(`${dateStr}T12:00:00Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === dateStr;
+}
+
+interface DietPlanGetRow {
+  plan_id: string;
+  raw_text: string;
+  weekly_free_meals_limit: number;
+  slot_id: string | null;
+  slot_name: string | null;
+  time_hint: string | null;
+  slot_sort_order: number | null;
+  daily_limit: number | null;
+  option_id: string | null;
+  option_title: string | null;
+  items_json: unknown;
+  est_calories: number | null;
+  est_protein_g: number | null;
+  est_carbs_g: number | null;
+  est_fat_g: number | null;
+  option_sort_order: number | null;
+}
+
+export async function GET(req: NextRequest) {
+  const authResult = await authenticateRequest(req);
+  if (!authResult.ok) {
+    return authResult.response;
+  }
+
+  const auth = authResult.auth;
+  const dateParam = new URL(req.url).searchParams.get("date");
+
+  if (dateParam !== null && !isValidIsoCalendarDate(dateParam)) {
+    return applyRefreshedCookies(
+      jsonNoStore({ error: "Invalid date parameter (expected YYYY-MM-DD)" }, 400),
+      auth
+    );
+  }
+
+  try {
+    const userRes = await query<{
+      timezone: string | null;
+      daily_water_goal_ml: number;
+    }>(
+      `
+      SELECT timezone, daily_water_goal_ml
+      FROM users
+      WHERE id = $1
+      LIMIT 1
+      `,
+      [auth.userId]
+    );
+
+    const userRow = userRes.rows[0];
+    if (!userRow) {
+      return applyRefreshedCookies(
+        jsonNoStore({ error: "User not found" }, 404),
+        auth
+      );
+    }
+
+    const todayInfo = getLocalDateInfo(userRow.timezone);
+    const selectedDate = dateParam ?? todayInfo.localDate;
+    const selectedDateInfo = getLocalDateInfo(
+      userRow.timezone,
+      new Date(`${selectedDate}T12:00:00Z`)
+    );
+
+    const [planRes, logsRes, weeklyFreeRes, waterRes] = await Promise.all([
+      query<DietPlanGetRow>(
+        `
+        SELECT
+          dp.id AS plan_id,
+          dp.raw_text,
+          dp.weekly_free_meals_limit,
+          ms.id AS slot_id,
+          ms.name AS slot_name,
+          ms.time_hint,
+          ms.sort_order AS slot_sort_order,
+          ms.daily_limit,
+          mo.id AS option_id,
+          mo.title AS option_title,
+          mo.items_json,
+          mo.est_calories,
+          mo.est_protein_g,
+          mo.est_carbs_g,
+          mo.est_fat_g,
+          mo.sort_order AS option_sort_order
+        FROM diet_plans dp
+        LEFT JOIN meal_slots ms ON ms.plan_id = dp.id
+        LEFT JOIN meal_options mo ON mo.slot_id = ms.id
+        WHERE dp.user_id = $1 AND dp.is_active = true
+        ORDER BY ms.sort_order ASC, mo.sort_order ASC
+        `,
+        [auth.userId]
+      ),
+      query<MealLogRow>(
+        `
+        SELECT
+          ml.id,
+          ml.user_id,
+          ml.couple_id,
+          ml.slot_id,
+          ml.option_id,
+          ml.custom_title,
+          ml.is_free_meal,
+          ml.photo_url,
+          ml.logged_date::text AS logged_date,
+          ml.idempotency_key,
+          ml.created_at
+        FROM meal_logs ml
+        LEFT JOIN meal_slots ms ON ms.id = ml.slot_id
+        LEFT JOIN diet_plans dp
+          ON dp.id = ms.plan_id
+         AND dp.user_id = $1
+         AND dp.is_active = true
+        WHERE ml.user_id = $1
+          AND ml.logged_date = $2::date
+          AND (ml.is_free_meal = true OR ml.slot_id IS NULL OR dp.id IS NOT NULL)
+        ORDER BY ml.created_at ASC
+        `,
+        [auth.userId, selectedDate]
+      ),
+      query<{ count: number }>(
+        `
+        SELECT COUNT(*)::int AS count
+        FROM meal_logs
+        WHERE user_id = $1
+          AND is_free_meal = true
+          AND logged_date >= $2::date
+          AND logged_date <= $3::date
+        `,
+        [auth.userId, selectedDateInfo.weekStartDate, selectedDateInfo.weekEndDate]
+      ),
+      query<{ total_ml: number }>(
+        `
+        SELECT COALESCE(SUM(amount_ml), 0)::int AS total_ml
+        FROM water_logs
+        WHERE user_id = $1 AND logged_date = $2::date
+        `,
+        [auth.userId, selectedDate]
+      ),
+    ]);
+
+    const firstPlanRow = planRes.rows[0];
+    const slotsMap = new Map<
+      string,
+      {
+        id: string;
+        name: string;
+        timeHint: string | null;
+        sortOrder: number;
+        dailyLimit: number;
+        options: Array<{
+          id: string;
+          title: string;
+          items: string[];
+          estCalories: number | null;
+          estProteinG: number | null;
+          estCarbsG: number | null;
+          estFatG: number | null;
+        }>;
+      }
+    >();
+
+    for (const row of planRes.rows) {
+      if (!row.slot_id) continue;
+      let slot = slotsMap.get(row.slot_id);
+      if (!slot) {
+        slot = {
+          id: row.slot_id,
+          name: row.slot_name ?? "Refeição",
+          timeHint: row.time_hint,
+          sortOrder: row.slot_sort_order ?? 0,
+          dailyLimit: row.daily_limit ?? 1,
+          options: [],
+        };
+        slotsMap.set(row.slot_id, slot);
+      }
+      if (row.option_id) {
+        slot.options.push({
+          id: row.option_id,
+          title: row.option_title ?? "Opção",
+          items: Array.isArray(row.items_json)
+            ? row.items_json.map((x) => String(x))
+            : [],
+          estCalories: row.est_calories,
+          estProteinG: row.est_protein_g,
+          estCarbsG: row.est_carbs_g,
+          estFatG: row.est_fat_g,
+        });
+      }
+    }
+
+    const slots = Array.from(slotsMap.values());
+    const logs = logsRes.rows.map(serializeMealLog);
+    const loggedSlotIds = new Set(
+      logs
+        .filter((l) => !l.isFreeMeal && l.slotId && slotsMap.has(l.slotId))
+        .map((l) => l.slotId as string)
+    );
+
+    return applyRefreshedCookies(
+      jsonNoStore(
+        {
+          date: selectedDate,
+          localDate: todayInfo.localDate,
+          isToday: selectedDate === todayInfo.localDate,
+          paired: Boolean(auth.coupleId),
+          plan: firstPlanRow
+            ? {
+                id: firstPlanRow.plan_id,
+                rawText: firstPlanRow.raw_text,
+                weeklyFreeMealsLimit: firstPlanRow.weekly_free_meals_limit,
+                slots,
+              }
+            : null,
+          logs,
+          loggedSlotsCount: loggedSlotIds.size,
+          totalActiveSlots: slots.length,
+          requiredSlotsForCompletion:
+            slots.length > 0 ? Math.ceil((slots.length * 4) / 5) : 0,
+          freeMealsUsedThisWeek: weeklyFreeRes.rows[0]?.count ?? 0,
+          weeklyFreeMealsLimit: firstPlanRow?.weekly_free_meals_limit ?? 1,
+          water: {
+            totalMl: waterRes.rows[0]?.total_ml ?? 0,
+            goalMl: userRow.daily_water_goal_ml,
+          },
+        },
+        200
+      ),
+      auth
+    );
+  } catch (err) {
+    console.error(
+      JSON.stringify(
+        redactSensitive({
+          type: "diet_logs_get_error",
+          error: err,
+        })
+      )
+    );
+    return applyRefreshedCookies(
+      jsonNoStore({ error: "Failed to load diet day logs" }, 500),
+      auth
+    );
+  }
+}
 
 export async function POST(req: NextRequest) {
   if (!verifyCsrf(req)) {
