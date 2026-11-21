@@ -44,7 +44,21 @@ export async function POST(req: NextRequest) {
   }
 
   const signals = getRequestSignals(req);
-  const rl = await checkRateLimit(`rl:register:${signals.ipHash}`, 10, 900);
+  let rl: Awaited<ReturnType<typeof checkRateLimit>>;
+  try {
+    rl = await checkRateLimit(`rl:register:${signals.ipHash}`, 10, 900);
+  } catch (err) {
+    console.error(
+      JSON.stringify(
+        redactSensitive({
+          type: "auth_register_ratelimit_error",
+          error: err,
+        })
+      )
+    );
+    return jsonNoStore({ error: "Service temporarily unavailable" }, 503);
+  }
+
   if (!rl.allowed) {
     await writeAuditLog({
       action: "auth.register.rate_limited",

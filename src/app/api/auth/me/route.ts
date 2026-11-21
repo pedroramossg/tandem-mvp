@@ -116,6 +116,9 @@ export async function GET(req: NextRequest) {
         })
       )
     );
-    return jsonNoStore({ error: "Failed to load profile" }, 500);
+    return applyRefreshedCookies(
+      jsonNoStore({ error: "Failed to load profile" }, 500),
+      authResult.auth
+    );
   }
 }

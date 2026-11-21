@@ -39,18 +39,39 @@ export async function POST(req: NextRequest) {
 
   const signals = getRequestSignals(req);
   const emailHash = sha256Hex(parsed.data.email);
-  const ipKey = `login:ip:${signals.ipHash}`;
-  const acctKey = `login:${signals.ipHash}:${emailHash}`;
+  const ipKey = `rl:login:ip:${signals.ipHash}`;
+  const acctKey = `rl:login:acct:${signals.ipHash}:${emailHash}`;
+  const acctLockKey = `rl:login:acct-lock:${emailHash}`;
 
-  const [ipRl, acctRl] = await Promise.all([
-    checkRateLimit(ipKey, 60, 900),
-    checkRateLimit(acctKey, 5, 900),
-  ]);
+  let ipRl: Awaited<ReturnType<typeof checkRateLimit>>;
+  let acctRl: Awaited<ReturnType<typeof checkRateLimit>>;
+  let acctLockRl: Awaited<ReturnType<typeof checkRateLimit>>;
+  try {
+    [ipRl, acctRl, acctLockRl] = await Promise.all([
+      checkRateLimit(ipKey, 60, 900),
+      checkRateLimit(acctKey, 5, 900),
+      checkRateLimit(acctLockKey, 10, 900),
+    ]);
+  } catch (err) {
+    console.error(
+      JSON.stringify(
+        redactSensitive({
+          type: "auth_login_ratelimit_error",
+          error: err,
+        })
+      )
+    );
+    return jsonNoStore({ error: "Service temporarily unavailable" }, 503);
+  }
 
-  if (!ipRl.allowed || !acctRl.allowed) {
+  if (!ipRl.allowed || !acctRl.allowed || !acctLockRl.allowed) {
     const retryAfter = Math.max(
       1,
-      !acctRl.allowed ? acctRl.resetInSeconds : ipRl.resetInSeconds
+      !acctLockRl.allowed
+        ? acctLockRl.resetInSeconds
+        : !acctRl.allowed
+          ? acctRl.resetInSeconds
+          : ipRl.resetInSeconds
     );
     await writeAuditLog({
       action: "auth.login.rate_limited",
@@ -150,7 +171,7 @@ export async function POST(req: NextRequest) {
     });
 
     try {
-      await delCacheKeys(acctKey);
+      await delCacheKeys(acctKey, acctLockKey);
     } catch {
       // Cache key cleanup failure must not block login.
     }

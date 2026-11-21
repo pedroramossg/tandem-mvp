@@ -56,7 +56,24 @@ export async function POST(req: NextRequest) {
   const auth = authResult.auth;
   const signals = getRequestSignals(req);
 
-  const rl = await checkRateLimit(`rl:pair:${auth.userId}`, 10, 900);
+  let rl: Awaited<ReturnType<typeof checkRateLimit>>;
+  try {
+    rl = await checkRateLimit(`rl:pair:${auth.userId}`, 10, 900);
+  } catch (err) {
+    console.error(
+      JSON.stringify(
+        redactSensitive({
+          type: "couple_pair_ratelimit_error",
+          error: err,
+        })
+      )
+    );
+    return applyRefreshedCookies(
+      jsonNoStore({ error: "Service temporarily unavailable" }, 503),
+      auth
+    );
+  }
+
   if (!rl.allowed) {
     await writeAuditLog({
       actorUserId: auth.userId,

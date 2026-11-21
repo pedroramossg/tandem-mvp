@@ -25,6 +25,7 @@ import {
   timingSafeEqualSecret,
   sha256Hex,
   hashSignal,
+  getRequestSignals,
   ACCESS_COOKIE_NAME,
   REFRESH_COOKIE_NAME,
   shouldUseSecureCookies,
@@ -55,12 +56,14 @@ describe("Zero-Trust Auth & Security", () => {
   const originalSessionSecret = process.env.SESSION_SECRET;
   const originalInviteSecret = process.env.TANDEM_INVITE_SECRET;
   const originalAppUrl = process.env.NEXT_PUBLIC_APP_URL;
+  const originalTrustProxy = process.env.TRUST_PROXY;
 
   beforeEach(() => {
     vi.clearAllMocks();
     process.env.SESSION_SECRET = TEST_SESSION_SECRET;
     process.env.TANDEM_INVITE_SECRET = TEST_INVITE_SECRET;
     process.env.NEXT_PUBLIC_APP_URL = "http://localhost:3000";
+    delete process.env.TRUST_PROXY;
 
     mockCheckRateLimit.mockResolvedValue({
       allowed: true,
@@ -77,6 +80,8 @@ describe("Zero-Trust Auth & Security", () => {
     else process.env.TANDEM_INVITE_SECRET = originalInviteSecret;
     if (originalAppUrl === undefined) delete process.env.NEXT_PUBLIC_APP_URL;
     else process.env.NEXT_PUBLIC_APP_URL = originalAppUrl;
+    if (originalTrustProxy === undefined) delete process.env.TRUST_PROXY;
+    else process.env.TRUST_PROXY = originalTrustProxy;
   });
 
   it("hashes passwords with argon2 and verifies", async () => {
@@ -206,7 +211,7 @@ describe("Zero-Trust Auth & Security", () => {
         {
           id: "s1",
           user_id: "u1",
-          ip_hash: hashSignal("unknown"),
+          ip_hash: hashSignal("untrusted-client"),
           user_agent_hash: hashSignal("unknown"),
           expires_at: new Date(Date.now() + 60_000).toISOString(),
           revoked_at: new Date().toISOString(),
@@ -227,7 +232,7 @@ describe("Zero-Trust Auth & Security", () => {
         {
           id: "s1",
           user_id: "u1",
-          ip_hash: hashSignal("unknown"),
+          ip_hash: hashSignal("untrusted-client"),
           user_agent_hash: hashSignal("unknown"),
           expires_at: new Date(Date.now() + 60_000).toISOString(),
           revoked_at: null,
@@ -249,7 +254,7 @@ describe("Zero-Trust Auth & Security", () => {
         {
           id: "s1",
           user_id: "u1",
-          ip_hash: hashSignal("unknown"),
+          ip_hash: hashSignal("untrusted-client"),
           user_agent_hash: hashSignal("unknown"),
           expires_at: new Date(Date.now() + 60_000).toISOString(),
           revoked_at: null,
@@ -262,50 +267,126 @@ describe("Zero-Trust Auth & Security", () => {
     });
   });
 
-  it("transparently rotates valid revocable refresh token when access cookie is absent", async () => {
-    const refreshRaw = "opaque-refresh-token-value-123456";
-    const txQueries: string[] = [];
-    const fakeTx = {
-      query: vi.fn(async (sql: string) => {
-        txQueries.push(sql);
-        if (sql.includes("FROM sessions")) {
-          return {
-            rows: [
-              {
-                id: "s1",
-                user_id: "u1",
-                ip_hash: hashSignal("unknown"),
-                user_agent_hash: hashSignal("TandemTest/1.0"),
-                expires_at: new Date(Date.now() + 86_400_000).toISOString(),
-                revoked_at: null,
-              },
-            ],
-          };
-        }
-        if (sql.includes("FROM couples")) {
-          return { rows: [{ id: "c1" }] };
-        }
-        return { rows: [] };
-      }),
-    };
-    mockWithTransaction.mockImplementationOnce(async (fn) => fn(fakeTx));
+  it("transparently rotates valid revocable refresh token (T1 -> T2) and revokes all user sessions if T1 is replayed", async () => {
+    const t1 = "opaque-refresh-token-value-123456";
+    const t1Hash = sha256Hex(t1);
+    const sessionsStore = new Map<
+      string,
+      {
+        id: string;
+        user_id: string;
+        refresh_token_hash: string;
+        ip_hash: string;
+        user_agent_hash: string;
+        expires_at: string;
+        revoked_at: string | null;
+      }
+    >([
+      [
+        "s1",
+        {
+          id: "s1",
+          user_id: "u1",
+          refresh_token_hash: t1Hash,
+          ip_hash: hashSignal("untrusted-client"),
+          user_agent_hash: hashSignal("TandemTest/1.0"),
+          expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+          revoked_at: null,
+        },
+      ],
+    ]);
 
-    const req = new NextRequest("http://localhost:3000/api/auth/me", {
+    const txQueries: string[] = [];
+    mockWithTransaction.mockImplementation(async (fn) =>
+      fn({
+        query: vi.fn(async (sql: string, params: unknown[] = []) => {
+          txQueries.push(sql);
+          if (sql.includes("FROM sessions") && sql.includes("WHERE refresh_token_hash")) {
+            const hash = String(params[0]);
+            const match = Array.from(sessionsStore.values()).find(
+              (row) => row.refresh_token_hash === hash
+            );
+            return { rows: match ? [{ ...match }] : [] };
+          }
+          if (sql.includes("UPDATE sessions") && sql.includes("WHERE user_id")) {
+            const userId = String(params[0]);
+            for (const row of sessionsStore.values()) {
+              if (row.user_id === userId && row.revoked_at === null) {
+                row.revoked_at = new Date().toISOString();
+              }
+            }
+            return { rows: [] };
+          }
+          if (sql.includes("FROM couples")) {
+            return { rows: [{ id: "c1" }] };
+          }
+          if (
+            sql.includes("UPDATE sessions") &&
+            sql.includes("WHERE id = $1 AND refresh_token_hash = $2")
+          ) {
+            const [id, hash] = params as [string, string];
+            const row = sessionsStore.get(id);
+            if (row && row.refresh_token_hash === hash && row.revoked_at === null) {
+              row.revoked_at = new Date().toISOString();
+              return { rows: [{ id: row.id }] };
+            }
+            return { rows: [] };
+          }
+          if (sql.includes("INSERT INTO sessions")) {
+            const [userId, newHash, ipHash, uaHash, expiresAt] = params as [
+              string,
+              string,
+              string,
+              string,
+              Date,
+            ];
+            const newId = "s2";
+            sessionsStore.set(newId, {
+              id: newId,
+              user_id: userId,
+              refresh_token_hash: newHash,
+              ip_hash: ipHash,
+              user_agent_hash: uaHash,
+              expires_at: expiresAt.toISOString(),
+              revoked_at: null,
+            });
+            return { rows: [{ id: newId }] };
+          }
+          return { rows: [] };
+        }),
+      })
+    );
+
+    const firstReq = new NextRequest("http://localhost:3000/api/auth/me", {
       headers: {
         "user-agent": "TandemTest/1.0",
-        cookie: `${REFRESH_COOKIE_NAME}=${refreshRaw}`,
+        cookie: `${REFRESH_COOKIE_NAME}=${t1}`,
       },
     });
 
-    const auth = await requireAuth(req);
+    const auth = await requireAuth(firstReq);
     expect(auth.userId).toBe("u1");
     expect(auth.coupleId).toBe("c1");
-    expect(auth.sessionId).toBe("s1");
+    expect(auth.sessionId).toBe("s2");
     expect(auth.refreshedCookies?.accessToken).toBeTruthy();
     expect(auth.refreshedCookies?.refreshToken).toBeTruthy();
-    expect(auth.refreshedCookies?.refreshToken).not.toBe(refreshRaw);
+    expect(auth.refreshedCookies?.refreshToken).not.toBe(t1);
+    expect(sessionsStore.get("s1")?.revoked_at).not.toBeNull();
+    expect(sessionsStore.get("s2")?.revoked_at).toBeNull();
     expect(txQueries.some((q) => q.includes("FOR UPDATE"))).toBe(true);
-    expect(txQueries.some((q) => q.includes("UPDATE sessions"))).toBe(true);
+
+    // Replaying T1 hits revoked s1 row and revokes ALL active sessions for u1 (including s2)
+    const replayReq = new NextRequest("http://localhost:3000/api/auth/me", {
+      headers: {
+        "user-agent": "TandemTest/1.0",
+        cookie: `${REFRESH_COOKIE_NAME}=${t1}`,
+      },
+    });
+    await expect(requireAuth(replayReq)).rejects.toMatchObject({
+      status: 401,
+      code: "REFRESH_REUSE_DETECTED",
+    });
+    expect(sessionsStore.get("s2")?.revoked_at).not.toBeNull();
   });
 
   it("enforces TANDEM_INVITE_SECRET and MAX_USERS = 2 lock without aggregate FOR UPDATE", async () => {
@@ -519,7 +600,7 @@ describe("Zero-Trust Auth & Security", () => {
         {
           id: "s2",
           user_id: "u2",
-          ip_hash: hashSignal("unknown"),
+          ip_hash: hashSignal("untrusted-client"),
           user_agent_hash: hashSignal("unknown"),
           expires_at: new Date(Date.now() + 60_000).toISOString(),
           revoked_at: null,
@@ -607,7 +688,7 @@ describe("Zero-Trust Auth & Security", () => {
         {
           id: "s1",
           user_id: "u1",
-          ip_hash: hashSignal("unknown"),
+          ip_hash: hashSignal("untrusted-client"),
           user_agent_hash: hashSignal("TandemPWA/1.0"),
           expires_at: new Date(Date.now() + 60_000).toISOString(),
           revoked_at: null,
@@ -655,7 +736,7 @@ describe("Zero-Trust Auth & Security", () => {
         {
           id: "s1",
           user_id: "u1",
-          ip_hash: hashSignal("unknown"),
+          ip_hash: hashSignal("untrusted-client"),
           user_agent_hash: hashSignal("TandemPWA/1.0"),
           expires_at: new Date(Date.now() + 60_000).toISOString(),
           revoked_at: null,
@@ -703,7 +784,7 @@ describe("Zero-Trust Auth & Security", () => {
         {
           id: "s2",
           user_id: "u2",
-          ip_hash: hashSignal("unknown"),
+          ip_hash: hashSignal("untrusted-client"),
           user_agent_hash: hashSignal("TandemPWA/1.0"),
           expires_at: new Date(Date.now() + 60_000).toISOString(),
           revoked_at: null,
@@ -754,7 +835,7 @@ describe("Zero-Trust Auth & Security", () => {
         {
           id: "s1",
           user_id: "u1",
-          ip_hash: hashSignal("unknown"),
+          ip_hash: hashSignal("untrusted-client"),
           user_agent_hash: hashSignal("TandemPWA/1.0"),
           expires_at: new Date(Date.now() + 60_000).toISOString(),
           revoked_at: null,
@@ -807,7 +888,7 @@ describe("Zero-Trust Auth & Security", () => {
         {
           id: "s1",
           user_id: "u1",
-          ip_hash: hashSignal("unknown"),
+          ip_hash: hashSignal("untrusted-client"),
           user_agent_hash: hashSignal("TandemPWA/1.0"),
           expires_at: new Date(Date.now() + 60_000).toISOString(),
           revoked_at: null,
@@ -840,7 +921,7 @@ describe("Zero-Trust Auth & Security", () => {
                 {
                   id: "s1",
                   user_id: "u1",
-                  ip_hash: hashSignal("unknown"),
+                  ip_hash: hashSignal("untrusted-client"),
                   user_agent_hash: hashSignal("TandemPWA/1.0"),
                   expires_at: new Date(Date.now() + 86_400_000).toISOString(),
                   revoked_at: new Date().toISOString(),
@@ -937,7 +1018,7 @@ describe("Zero-Trust Auth & Security", () => {
         {
           id: "s1",
           user_id: "u1",
-          ip_hash: hashSignal("unknown"),
+          ip_hash: hashSignal("untrusted-client"),
           user_agent_hash: hashSignal("TandemPWA/1.0"),
           expires_at: new Date(Date.now() + 60_000).toISOString(),
           revoked_at: null,
@@ -979,7 +1060,7 @@ describe("Zero-Trust Auth & Security", () => {
         {
           id: "s2",
           user_id: "u2",
-          ip_hash: hashSignal("unknown"),
+          ip_hash: hashSignal("untrusted-client"),
           user_agent_hash: hashSignal("TandemPWA/1.0"),
           expires_at: new Date(Date.now() + 60_000).toISOString(),
           revoked_at: null,
@@ -1021,11 +1102,15 @@ describe("Zero-Trust Auth & Security", () => {
     );
     expect(alreadyPairedRes.status).toBe(409);
 
-    // 3. Shared home Wi-Fi: Partner A locked out on login:${ipHash}:${emailHashA}, Partner B still allowed
+    // 3. Shared home Wi-Fi (behind TRUST_PROXY=true): Partner A locked out on rl:login:acct:${ipHash}:${emailHashA}, Partner B still allowed
+    process.env.TRUST_PROXY = "true";
     const sharedIp = "203.0.113.42";
     const sharedIpHash = hashSignal(sharedIp);
-    const partnerAKey = `login:${sharedIpHash}:${sha256Hex("a@tandem.app")}`;
-    const partnerBKey = `login:${sharedIpHash}:${sha256Hex("b@tandem.app")}`;
+    const partnerAEmailHash = sha256Hex("a@tandem.app");
+    const partnerBEmailHash = sha256Hex("b@tandem.app");
+    const partnerAKey = `rl:login:acct:${sharedIpHash}:${partnerAEmailHash}`;
+    const partnerBKey = `rl:login:acct:${sharedIpHash}:${partnerBEmailHash}`;
+    const partnerBLockKey = `rl:login:acct-lock:${partnerBEmailHash}`;
 
     mockCheckRateLimit.mockImplementation(async (key: string) => {
       if (key === partnerAKey) {
@@ -1039,7 +1124,7 @@ describe("Zero-Trust Auth & Security", () => {
         method: "POST",
         headers: {
           origin: "http://localhost:3000",
-          "x-forwarded-for": sharedIp,
+          "x-forwarded-for": `9.9.9.9, ${sharedIp}, 10.0.0.5`,
           "content-type": "application/json",
         },
         body: JSON.stringify({
@@ -1083,7 +1168,7 @@ describe("Zero-Trust Auth & Security", () => {
         method: "POST",
         headers: {
           origin: "http://localhost:3000",
-          "x-forwarded-for": sharedIp,
+          "x-forwarded-for": `8.8.8.8, ${sharedIp}, 10.0.0.5`,
           "content-type": "application/json",
         },
         body: JSON.stringify({
@@ -1093,7 +1178,202 @@ describe("Zero-Trust Auth & Security", () => {
       })
     );
     expect(partnerBRes.status).toBe(200);
-    expect(mockCheckRateLimit).toHaveBeenCalledWith(`login:ip:${sharedIpHash}`, 60, 900);
+    expect(mockCheckRateLimit).toHaveBeenCalledWith(`rl:login:ip:${sharedIpHash}`, 60, 900);
     expect(mockCheckRateLimit).toHaveBeenCalledWith(partnerBKey, 5, 900);
+    expect(mockCheckRateLimit).toHaveBeenCalledWith(partnerBLockKey, 10, 900);
+    expect(mockDelCacheKeys).toHaveBeenCalledWith(partnerBKey, partnerBLockKey);
+  });
+
+  it("ignores spoofed X-Forwarded-For unless TRUST_PROXY=true, enforces IP-independent acct-lock, preserves rotated cookies on 503/500, and updates ip_hash once", async () => {
+    // 1. Spoofed X-Forwarded-For / X-Real-IP ignored when TRUST_PROXY is unset
+    delete process.env.TRUST_PROXY;
+    const spoofedSignals = getRequestSignals(
+      new NextRequest("http://localhost:3000/api/auth/login", {
+        headers: {
+          "x-forwarded-for": "1.2.3.4",
+          "x-real-ip": "5.6.7.8",
+        },
+      })
+    );
+    expect(spoofedSignals.ip).toBe("untrusted-client");
+
+    // When TRUST_PROXY=true, rightmost non-internal hop beats client-prepended spoofed leftmost hop
+    process.env.TRUST_PROXY = "true";
+    const trustedSignals = getRequestSignals(
+      new NextRequest("http://localhost:3000/api/auth/login", {
+        headers: {
+          "x-forwarded-for": "1.2.3.4, 198.51.100.77, 172.18.0.2",
+        },
+      })
+    );
+    expect(trustedSignals.ip).toBe("198.51.100.77");
+
+    // 2. IP-independent rl:login:acct-lock blocks target email even with rotating IPs
+    const targetEmailHash = sha256Hex("victim@tandem.app");
+    mockCheckRateLimit.mockImplementation(async (key: string) => {
+      if (key === `rl:login:acct-lock:${targetEmailHash}`) {
+        return { allowed: false, remaining: 0, resetInSeconds: 500 };
+      }
+      return { allowed: true, remaining: 5, resetInSeconds: 900 };
+    });
+    mockQuery.mockResolvedValue({ rows: [] });
+    const rotatingIpLogin = await loginPost(
+      new NextRequest("http://localhost:3000/api/auth/login", {
+        method: "POST",
+        headers: {
+          origin: "http://localhost:3000",
+          "x-forwarded-for": "203.0.113.99",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          email: "victim@tandem.app",
+          password: "GuessPassword!2026",
+        }),
+      })
+    );
+    expect(rotatingIpLogin.status).toBe(429);
+
+    // 3. Redis checkRateLimit failure returns 503 with private,no-store and preserves rotated cookies
+    delete process.env.TRUST_PROXY;
+    mockCheckRateLimit.mockRejectedValueOnce(new Error("Redis connection refused"));
+    const reg503 = await registerPost(
+      new NextRequest("http://localhost:3000/api/auth/register", {
+        method: "POST",
+        headers: {
+          origin: "http://localhost:3000",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          email: "a@tandem.app",
+          displayName: "Pedro",
+          password: "StrongPassword!2026",
+          inviteSecret: TEST_INVITE_SECRET,
+        }),
+      })
+    );
+    expect(reg503.status).toBe(503);
+    expect(reg503.headers.get("cache-control")).toBe("private, no-store");
+
+    // Pair route: refresh token rotates in authenticateRequest, then checkRateLimit throws -> 503 MUST keep new cookies
+    const tPair = "refresh-pair-503-token";
+    mockWithTransaction.mockImplementationOnce(async (fn) =>
+      fn({
+        query: vi.fn(async (sql: string) => {
+          if (sql.includes("FROM sessions") && sql.includes("WHERE refresh_token_hash")) {
+            return {
+              rows: [
+                {
+                  id: "s-pair-old",
+                  user_id: "u1",
+                  ip_hash: hashSignal("untrusted-client"),
+                  user_agent_hash: hashSignal("TandemPWA/1.0"),
+                  expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+                  revoked_at: null,
+                },
+              ],
+            };
+          }
+          if (sql.includes("FROM couples")) return { rows: [] };
+          if (sql.includes("UPDATE sessions") && sql.includes("RETURNING id")) {
+            return { rows: [{ id: "s-pair-old" }] };
+          }
+          if (sql.includes("INSERT INTO sessions")) return { rows: [{ id: "s-pair-new" }] };
+          return { rows: [] };
+        }),
+      })
+    );
+    mockCheckRateLimit.mockRejectedValueOnce(new Error("Redis timeout"));
+    const pair503 = await pairPost(
+      new NextRequest("http://localhost:3000/api/couple/pair", {
+        method: "POST",
+        headers: {
+          origin: "http://localhost:3000",
+          "user-agent": "TandemPWA/1.0",
+          "content-type": "application/json",
+          cookie: `${REFRESH_COOKIE_NAME}=${tPair}`,
+        },
+        body: JSON.stringify({ action: "create" }),
+      })
+    );
+    expect(pair503.status).toBe(503);
+    expect(pair503.headers.get("cache-control")).toBe("private, no-store");
+    expect(pair503.cookies.get(ACCESS_COOKIE_NAME)?.value).toBeTruthy();
+    expect(pair503.cookies.get(REFRESH_COOKIE_NAME)?.value).toBeTruthy();
+    expect(pair503.cookies.get(REFRESH_COOKIE_NAME)?.value).not.toBe(tPair);
+
+    // /api/auth/me DB failure after refresh rotation -> 500 preserves rotated cookies
+    const tMe = "refresh-me-500-token";
+    mockWithTransaction.mockImplementationOnce(async (fn) =>
+      fn({
+        query: vi.fn(async (sql: string) => {
+          if (sql.includes("FROM sessions") && sql.includes("WHERE refresh_token_hash")) {
+            return {
+              rows: [
+                {
+                  id: "s-me-old",
+                  user_id: "u1",
+                  ip_hash: hashSignal("untrusted-client"),
+                  user_agent_hash: hashSignal("TandemPWA/1.0"),
+                  expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+                  revoked_at: null,
+                },
+              ],
+            };
+          }
+          if (sql.includes("FROM couples")) return { rows: [] };
+          if (sql.includes("UPDATE sessions") && sql.includes("RETURNING id")) {
+            return { rows: [{ id: "s-me-old" }] };
+          }
+          if (sql.includes("INSERT INTO sessions")) return { rows: [{ id: "s-me-new" }] };
+          return { rows: [] };
+        }),
+      })
+    );
+    mockQuery.mockRejectedValueOnce(new Error("DB connection reset"));
+    const me500 = await meGet(
+      new NextRequest("http://localhost:3000/api/auth/me", {
+        headers: {
+          "user-agent": "TandemPWA/1.0",
+          cookie: `${REFRESH_COOKIE_NAME}=${tMe}`,
+        },
+      })
+    );
+    expect(me500.status).toBe(500);
+    expect(me500.headers.get("cache-control")).toBe("private, no-store");
+    expect(me500.cookies.get(ACCESS_COOKIE_NAME)?.value).toBeTruthy();
+    expect(me500.cookies.get(REFRESH_COOKIE_NAME)?.value).toBeTruthy();
+
+    // 4. IP change updates sessions.ip_hash once so audit_logs is not spammed per request
+    const accessToken = signAccessToken(
+      { userId: "u1", coupleId: "c1", sessionId: "s-ip" },
+      TEST_SESSION_SECRET
+    );
+    mockQuery.mockResolvedValueOnce({
+      rows: [
+        {
+          id: "s-ip",
+          user_id: "u1",
+          ip_hash: hashSignal("198.51.100.1"),
+          user_agent_hash: hashSignal("TandemPWA/1.0"),
+          expires_at: new Date(Date.now() + 60_000).toISOString(),
+          revoked_at: null,
+          couple_id: "c1",
+        },
+      ],
+    });
+    mockQuery.mockResolvedValueOnce({ rows: [] }); // UPDATE sessions SET ip_hash
+    mockQuery.mockResolvedValueOnce({ rows: [] }); // INSERT INTO audit_logs
+    await requireAuth(
+      new NextRequest("http://localhost:3000/api/auth/me", {
+        headers: {
+          "user-agent": "TandemPWA/1.0",
+          cookie: `${ACCESS_COOKIE_NAME}=${accessToken}`,
+        },
+      })
+    );
+    expect(mockQuery).toHaveBeenCalledWith(
+      expect.stringContaining("UPDATE sessions SET ip_hash = $1"),
+      [hashSignal("untrusted-client"), "s-ip"]
+    );
   });
 });

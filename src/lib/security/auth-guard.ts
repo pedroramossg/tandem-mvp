@@ -246,19 +246,59 @@ async function rotateFromRefreshToken(
       Date.now() + REFRESH_TOKEN_TTL_SECONDS * 1000
     );
 
-    await tx.query(
+    const revokedOld = await tx.query<{ id: string }>(
       `
       UPDATE sessions
-      SET refresh_token_hash = $1, ip_hash = $2, expires_at = $3
-      WHERE id = $4
+      SET revoked_at = NOW()
+      WHERE id = $1 AND refresh_token_hash = $2 AND revoked_at IS NULL
+      RETURNING id
       `,
-      [newRefreshHash, signals.ipHash, newExpiresAt, row.id]
+      [row.id, refreshHash]
     );
+    if (revokedOld.rows.length === 0) {
+      await tx.query(
+        `UPDATE sessions SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL`,
+        [row.user_id]
+      );
+      await writeAuditLog(
+        {
+          actorUserId: row.user_id,
+          action: "auth.session.reuse_detected",
+          target: `session:${row.id}`,
+          ipHash: signals.ipHash,
+        },
+        tx
+      );
+      return {
+        ok: false,
+        message: "Session revoked",
+        code: "REFRESH_REUSE_DETECTED",
+      };
+    }
+
+    const insertedSession = await tx.query<{ id: string }>(
+      `
+      INSERT INTO sessions (user_id, refresh_token_hash, ip_hash, user_agent_hash, expires_at)
+      VALUES ($1, $2, $3, $4, $5)
+      RETURNING id
+      `,
+      [
+        row.user_id,
+        newRefreshHash,
+        signals.ipHash,
+        signals.userAgentHash,
+        newExpiresAt,
+      ]
+    );
+    const newSessionId = insertedSession.rows[0]?.id;
+    if (!newSessionId) {
+      throw new Error("Failed to rotate session record");
+    }
 
     const newAccessToken = signAccessToken({
       userId: row.user_id,
       coupleId,
-      sessionId: row.id,
+      sessionId: newSessionId,
     });
 
     return {
@@ -266,7 +306,7 @@ async function rotateFromRefreshToken(
       context: {
         userId: row.user_id,
         coupleId,
-        sessionId: row.id,
+        sessionId: newSessionId,
         refreshedCookies: {
           accessToken: newAccessToken,
           refreshToken: newRefreshToken,
@@ -354,6 +394,10 @@ export async function requireAuth(req: Request): Promise<AuthContext> {
     }
 
     if (row.ip_hash !== signals.ipHash) {
+      await query(
+        `UPDATE sessions SET ip_hash = $1 WHERE id = $2 AND revoked_at IS NULL`,
+        [signals.ipHash, row.id]
+      );
       await writeAuditLog({
         actorUserId: row.user_id,
         action: "auth.session.ip_changed",

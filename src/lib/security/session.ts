@@ -306,18 +306,84 @@ export function clearAuthCookies(res: NextResponse): void {
   });
 }
 
+function isInternalIp(rawIp: string): boolean {
+  const normalized = rawIp
+    .trim()
+    .replace(/^\[|\]$/g, "")
+    .replace(/^::ffff:/i, "");
+  if (!normalized) return true;
+  if (
+    normalized === "::1" ||
+    normalized === "127.0.0.1" ||
+    normalized.toLowerCase() === "localhost"
+  ) {
+    return true;
+  }
+  const lower = normalized.toLowerCase();
+  if (
+    lower.startsWith("fe80:") ||
+    lower.startsWith("fc") ||
+    lower.startsWith("fd")
+  ) {
+    return true;
+  }
+  const ipv4Parts = normalized.split(".");
+  if (ipv4Parts.length === 4) {
+    const nums = ipv4Parts.map((part) => Number.parseInt(part, 10));
+    if (nums.some((n) => !Number.isFinite(n) || n < 0 || n > 255)) {
+      return false;
+    }
+    const [a, b] = nums;
+    if (a === 10 || a === 127 || a === 0) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+  }
+  return false;
+}
+
+function extractClientIp(req: Request): string {
+  const reqWithIp = req as Request & { ip?: string };
+  if (process.env.TRUST_PROXY === "true") {
+    const forwarded = req.headers.get("x-forwarded-for");
+    if (forwarded) {
+      const hops = forwarded
+        .split(",")
+        .map((part) => part.trim())
+        .filter((part) => part.length > 0);
+      for (let i = hops.length - 1; i >= 0; i -= 1) {
+        if (!isInternalIp(hops[i])) {
+          return hops[i].slice(0, 64);
+        }
+      }
+      if (hops.length > 0) {
+        return hops[hops.length - 1].slice(0, 64);
+      }
+    }
+
+    const realIp = req.headers.get("x-real-ip")?.trim();
+    if (realIp) {
+      return realIp.slice(0, 64);
+    }
+
+    const socketIp = reqWithIp.ip?.trim();
+    return (socketIp || "direct").slice(0, 64);
+  }
+
+  const socketIp = reqWithIp.ip?.trim();
+  return (socketIp || "untrusted-client").slice(0, 64);
+}
+
 /**
  * Extracts client IP and User-Agent signal hashes from an incoming request.
+ * Forwarded IP headers are ignored unless `TRUST_PROXY === "true"`.
  */
 export function getRequestSignals(req: Request): {
   ip: string;
   ipHash: string;
   userAgentHash: string;
 } {
-  const forwarded = req.headers.get("x-forwarded-for");
-  const firstForwarded = forwarded?.split(",")[0]?.trim();
-  const realIp = req.headers.get("x-real-ip")?.trim();
-  const ip = (firstForwarded || realIp || "unknown").slice(0, 64);
+  const ip = extractClientIp(req);
   const ua = (req.headers.get("user-agent")?.trim() || "unknown").slice(0, 512);
 
   return {
