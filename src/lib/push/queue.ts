@@ -1,0 +1,363 @@
+import Redis from "ioredis";
+import { Queue, type ConnectionOptions, type Job, type JobsOptions } from "bullmq";
+import webPush from "web-push";
+import { query } from "@/lib/db/pool";
+import { redactSensitive } from "@/lib/security/logger";
+import { isAllowedPushEndpoint } from "./validation";
+
+export { isAllowedPushEndpoint };
+
+export const PUSH_QUEUE_NAME = "tandem-push";
+
+export type PushJobType =
+  | "nudge"
+  | "feed_post"
+  | "meal_reminder"
+  | "streak_warning"
+  | "midnight_rollover";
+
+export interface WebPushNotificationPayload {
+  title: string;
+  body: string;
+  url: string;
+  tag: string;
+}
+
+export type PushJobData =
+  | {
+      type: "nudge";
+      userId: string;
+      coupleId: string;
+      senderId: string;
+      senderName: string;
+      message: string;
+      nudgeId?: string;
+    }
+  | {
+      type: "feed_post";
+      userId: string;
+      coupleId: string;
+      postId: string;
+      authorId: string;
+      authorName: string;
+      postType: "meal" | "workout" | "streak" | "chat";
+      preview?: string | null;
+    }
+  | {
+      type: "meal_reminder";
+      userId: string;
+      localDate: string;
+      reminderTime: string;
+    }
+  | {
+      type: "streak_warning";
+      userId: string;
+      localDate: string;
+      currentStreak: number;
+      warningHour: number;
+    }
+  | {
+      type: "midnight_rollover";
+      triggeredAt?: string;
+    };
+
+const globalForPush = globalThis as unknown as {
+  __tandemPushQueue?: Queue<PushJobData> | null;
+  __tandemPushRedis?: Redis | null;
+};
+
+function isRedisDisabledInTests(): boolean {
+  if (process.env.NODE_ENV === "production") {
+    return false;
+  }
+  const url = process.env.REDIS_URL?.trim();
+  return !url || url === "disabled" || url === "none";
+}
+
+/**
+ * Creates a dedicated `ioredis` connection configured for BullMQ (`maxRetriesPerRequest: null`).
+ * Returns `null` when Redis is intentionally disabled in non-production / unit tests.
+ */
+export function createBullMqRedisConnection(): Redis | null {
+  if (isRedisDisabledInTests()) {
+    return null;
+  }
+
+  const redisUrl = process.env.REDIS_URL?.trim();
+  if (!redisUrl) {
+    throw new Error("REDIS_URL environment variable is required in production");
+  }
+
+  const client = new Redis(redisUrl, {
+    maxRetriesPerRequest: null,
+    enableReadyCheck: false,
+    lazyConnect: true,
+  });
+
+  client.on("error", (err: Error) => {
+    console.warn(
+      JSON.stringify(
+        redactSensitive({
+          type: "bullmq_redis_error",
+          error: err,
+        })
+      )
+    );
+  });
+
+  return client;
+}
+
+/**
+ * Lazily returns the singleton BullMQ `tandem-push` queue, never connecting during Next.js build time.
+ */
+export function getPushQueue(): Queue<PushJobData> | null {
+  if (isRedisDisabledInTests()) {
+    return null;
+  }
+
+  if (globalForPush.__tandemPushQueue) {
+    return globalForPush.__tandemPushQueue;
+  }
+
+  const redis = globalForPush.__tandemPushRedis ?? createBullMqRedisConnection();
+  if (!redis) {
+    return null;
+  }
+
+  globalForPush.__tandemPushRedis = redis;
+  const queue = new Queue<PushJobData>(PUSH_QUEUE_NAME, {
+    connection: redis as unknown as ConnectionOptions,
+  });
+
+  if (typeof queue.on === "function") {
+    queue.on("error", (err: Error) => {
+      console.warn(
+        JSON.stringify(
+          redactSensitive({
+            type: "bullmq_queue_error",
+            error: err,
+          })
+        )
+      );
+    });
+  }
+
+  globalForPush.__tandemPushQueue = queue;
+  return queue;
+}
+
+/**
+ * Enqueues an asynchronous push notification or maintenance job onto `tandem-push`.
+ */
+export async function enqueuePushNotification(
+  job: PushJobData,
+  opts?: JobsOptions
+): Promise<Job<PushJobData> | null> {
+  const queue = getPushQueue();
+  if (!queue) {
+    return null;
+  }
+
+  return queue.add(job.type, job, {
+    removeOnComplete: 500,
+    removeOnFail: 200,
+    attempts: 3,
+    backoff: {
+      type: "exponential",
+      delay: 2000,
+    },
+    ...opts,
+  });
+}
+
+/**
+ * Gracefully closes the singleton BullMQ queue and its dedicated Redis connection.
+ */
+export async function closePushQueue(): Promise<void> {
+  const queue = globalForPush.__tandemPushQueue;
+  const redis = globalForPush.__tandemPushRedis;
+  globalForPush.__tandemPushQueue = undefined;
+  globalForPush.__tandemPushRedis = undefined;
+
+  if (queue) {
+    await queue.close();
+  }
+  if (redis) {
+    await redis.quit();
+  }
+}
+
+/**
+ * Resets cached BullMQ queue and Redis singletons for isolated unit tests.
+ */
+export function resetPushQueueForTests(): void {
+  globalForPush.__tandemPushQueue = undefined;
+  if (globalForPush.__tandemPushRedis) {
+    globalForPush.__tandemPushRedis.disconnect();
+    globalForPush.__tandemPushRedis = undefined;
+  }
+}
+
+/**
+ * Builds a `public/sw.js`-compatible notification payload (`{ title, body, url, tag }`).
+ */
+export function buildPushPayload(
+  job: PushJobData
+): WebPushNotificationPayload | null {
+  switch (job.type) {
+    case "nudge":
+      return {
+        title: `${job.senderName.slice(0, 60)} cutucou você no Tandem`,
+        body: job.message.slice(0, 240),
+        url: "/tandem",
+        tag: `tandem-nudge-${job.coupleId}`.slice(0, 64),
+      };
+    case "feed_post": {
+      const fallbackBody =
+        job.postType === "meal"
+          ? "Registrou uma refeição no Tandem."
+          : job.postType === "workout"
+            ? "Finalizou um treino no Tandem."
+            : job.postType === "streak"
+              ? "Completou a meta diária do streak!"
+              : "Enviou uma mensagem no chat do casal.";
+      const bodyText =
+        typeof job.preview === "string" && job.preview.trim().length > 0
+          ? job.preview.trim()
+          : fallbackBody;
+
+      return {
+        title: `${job.authorName.slice(0, 60)} no Tandem`,
+        body: bodyText.slice(0, 240),
+        url: "/tandem",
+        tag: `tandem-feed-${job.postId}`.slice(0, 64),
+      };
+    }
+    case "meal_reminder":
+      return {
+        title: "Apollo está de olho na dieta",
+        body: `Lembrete das ${job.reminderTime}: registre sua refeição para proteger o streak.`,
+        url: "/dieta",
+        tag: `tandem-meal-${job.localDate}-${job.reminderTime}`.slice(0, 64),
+      };
+    case "streak_warning":
+      return {
+        title: "Apollo avisa: streak em risco!",
+        body:
+          job.currentStreak > 0
+            ? `Seu streak de ${job.currentStreak} dias precisa de você hoje. Ainda dá tempo!`
+            : "Ainda dá tempo de completar suas metas de hoje no Tandem!",
+        url: "/",
+        tag: `tandem-streak-${job.localDate}`.slice(0, 64),
+      };
+    case "midnight_rollover":
+      return null;
+  }
+}
+
+interface PushSubscriptionRow {
+  id: string;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+}
+
+/**
+ * Sends a Web Push notification to all active subscriptions of `userId`,
+ * automatically pruning expired `404` / `410` subscriptions from `push_subscriptions`.
+ */
+export async function sendWebPushToUser(
+  userId: string,
+  payload: WebPushNotificationPayload
+): Promise<{ sent: number; pruned: number; skipped?: boolean }> {
+  const publicKey = process.env.VAPID_PUBLIC_KEY?.trim() ?? "";
+  const privateKey = process.env.VAPID_PRIVATE_KEY?.trim() ?? "";
+  const subject =
+    process.env.VAPID_SUBJECT?.trim() || "mailto:admin@tandem.local";
+
+  if (!publicKey || !privateKey) {
+    return { sent: 0, pruned: 0, skipped: true };
+  }
+
+  webPush.setVapidDetails(subject, publicKey, privateKey);
+
+  const subRes = await query<PushSubscriptionRow>(
+    `
+    SELECT id, endpoint, p256dh, auth
+    FROM push_subscriptions
+    WHERE user_id = $1
+    `,
+    [userId]
+  );
+
+  if (subRes.rows.length === 0) {
+    return { sent: 0, pruned: 0 };
+  }
+
+  const normalizedPayload: WebPushNotificationPayload = {
+    title: payload.title.slice(0, 120),
+    body: payload.body.slice(0, 240),
+    url: payload.url.startsWith("/") ? payload.url : "/",
+    tag: payload.tag.slice(0, 64),
+  };
+  const serializedPayload = JSON.stringify(normalizedPayload);
+
+  const results = await Promise.allSettled(
+    subRes.rows.map((sub) =>
+      webPush.sendNotification(
+        {
+          endpoint: sub.endpoint,
+          keys: {
+            p256dh: sub.p256dh,
+            auth: sub.auth,
+          },
+        },
+        serializedPayload
+      )
+    )
+  );
+
+  let sent = 0;
+  const expiredIds: string[] = [];
+
+  for (let i = 0; i < results.length; i += 1) {
+    const outcome = results[i];
+    const row = subRes.rows[i];
+    if (outcome.status === "fulfilled") {
+      sent += 1;
+      continue;
+    }
+
+    const statusCode = Number(
+      (outcome.reason as { statusCode?: number } | undefined)?.statusCode ?? 0
+    );
+    if (statusCode === 404 || statusCode === 410) {
+      expiredIds.push(row.id);
+    } else {
+      console.warn(
+        JSON.stringify(
+          redactSensitive({
+            type: "web_push_delivery_error",
+            userId,
+            subscriptionId: row.id,
+            statusCode,
+            error: outcome.reason,
+          })
+        )
+      );
+    }
+  }
+
+  if (expiredIds.length > 0) {
+    await query(
+      `DELETE FROM push_subscriptions WHERE id = ANY($1::uuid[])`,
+      [expiredIds]
+    );
+  }
+
+  return {
+    sent,
+    pruned: expiredIds.length,
+  };
+}

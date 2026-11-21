@@ -21,6 +21,7 @@ import {
   type AtomicStreakCheckInResult,
   type EvaluatedDayCompletion,
 } from "@/lib/streak/engine";
+import { safeInvalidateFeedCache } from "@/lib/social/feed-helpers";
 
 const createMealLogSchema = z
   .object({
@@ -86,6 +87,7 @@ type PostOutcome =
       ok: true;
       status: 200 | 201;
       deduplicated: boolean;
+      sharedToFeed: boolean;
       log: ReturnType<typeof serializeMealLog>;
       localDate: string;
       completion: EvaluatedDayCompletion;
@@ -438,6 +440,7 @@ export async function POST(req: NextRequest) {
         ok: true,
         status: deduplicated ? 200 : 201,
         deduplicated,
+        sharedToFeed: !deduplicated && Boolean(parsed.data.shareToFeed),
         log: serializeMealLog(row),
         localDate: dateInfo.localDate,
         completion,
@@ -453,6 +456,9 @@ export async function POST(req: NextRequest) {
     }
 
     await safeInvalidateTodayCache(auth.userId, outcome.localDate);
+    if (outcome.sharedToFeed) {
+      await safeInvalidateFeedCache(coupleId);
+    }
     if (outcome.streak?.partnerId && outcome.streak.partnerLocalDate) {
       await safeInvalidateTodayCache(
         outcome.streak.partnerId,

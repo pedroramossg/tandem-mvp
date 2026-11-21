@@ -21,6 +21,7 @@ import {
   type AtomicStreakCheckInResult,
   type EvaluatedDayCompletion,
 } from "@/lib/streak/engine";
+import { safeInvalidateFeedCache } from "@/lib/social/feed-helpers";
 
 const getSessionsQuerySchema = z
   .object({
@@ -757,6 +758,9 @@ export async function POST(req: NextRequest) {
     }
 
     await safeInvalidateTodayCache(auth.userId, outcome.localDate);
+    if (parsed.data.shareToFeed) {
+      await safeInvalidateFeedCache(coupleId);
+    }
     if (outcome.streak?.partnerId && outcome.streak.partnerLocalDate) {
       await safeInvalidateTodayCache(
         outcome.streak.partnerId,

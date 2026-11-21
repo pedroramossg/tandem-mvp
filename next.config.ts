@@ -65,6 +65,9 @@ const nextConfig: NextConfig = {
   serverExternalPackages: [
     "@opentelemetry/sdk-node",
     "@opentelemetry/auto-instrumentations-node",
+    "bullmq",
+    "ioredis",
+    "web-push",
   ],
   images: {
     formats: ["image/avif", "image/webp"],
