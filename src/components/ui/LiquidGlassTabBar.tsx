@@ -22,24 +22,57 @@ const NAV_TABS: readonly NavTabItem[] = [
 export function LiquidGlassTabBar() {
   const pathname = usePathname() || "/";
   const [condensed, setCondensed] = useState(false);
-  const lastScrollYRef = useRef(0);
+  const anchorYRef = useRef(0);
+  const lastRawYRef = useRef(0);
+  const lastDirectionRef = useRef<1 | -1 | 0>(0);
 
   useEffect(() => {
-    lastScrollYRef.current = window.scrollY;
+    const SCROLL_DEADZONE_PX = 8;
+    const initialY = Math.max(0, window.scrollY);
+    anchorYRef.current = initialY;
+    lastRawYRef.current = initialY;
 
     const onScroll = () => {
       const currentY = window.scrollY;
-      const delta = currentY - lastScrollYRef.current;
-
       if (currentY <= 28) {
         setCondensed(false);
-      } else if (delta > 8 && currentY > 56) {
+        anchorYRef.current = Math.max(0, currentY);
+        lastRawYRef.current = Math.max(0, currentY);
+        lastDirectionRef.current = 0;
+        return;
+      }
+
+      const maxScrollY =
+        document.documentElement.scrollHeight - window.innerHeight;
+      if (maxScrollY > 0 && currentY >= maxScrollY - 4) {
+        return;
+      }
+
+      const stepDelta = currentY - lastRawYRef.current;
+      if (stepDelta !== 0) {
+        const nextDir: 1 | -1 = stepDelta > 0 ? 1 : -1;
+        if (
+          lastDirectionRef.current !== 0 &&
+          nextDir !== lastDirectionRef.current
+        ) {
+          anchorYRef.current = lastRawYRef.current;
+        }
+        lastDirectionRef.current = nextDir;
+        lastRawYRef.current = currentY;
+      }
+
+      const deltaFromAnchor = currentY - anchorYRef.current;
+      if (Math.abs(deltaFromAnchor) < SCROLL_DEADZONE_PX) {
+        return;
+      }
+
+      if (deltaFromAnchor > 0 && currentY > 56) {
         setCondensed(true);
-      } else if (delta < -6) {
+      } else if (deltaFromAnchor < 0) {
         setCondensed(false);
       }
 
-      lastScrollYRef.current = currentY;
+      anchorYRef.current = currentY;
     };
 
     window.addEventListener("scroll", onScroll, { passive: true });
@@ -55,8 +88,8 @@ export function LiquidGlassTabBar() {
     >
       <nav
         aria-label="Navegação principal"
-        className={`glass-surface pointer-events-auto flex items-center gap-1 rounded-full border border-[var(--border-hairline)] shadow-[var(--shadow-glass)] transition-transform duration-200 ease-[var(--ease-out)] ${
-          condensed ? "scale-[0.94] px-2 py-1.5" : "w-full max-w-[380px] px-2.5 py-2"
+        className={`glass-surface pointer-events-auto flex w-full max-w-[380px] items-center gap-1 rounded-full border border-[var(--border-hairline)] px-2.5 py-2 shadow-[var(--shadow-glass)] transition-transform duration-200 ease-[var(--ease-out)] ${
+          condensed ? "translate-y-1 scale-[0.92]" : "translate-y-0 scale-100"
         }`}
       >
         {NAV_TABS.map((tab) => {
@@ -80,7 +113,7 @@ export function LiquidGlassTabBar() {
               <AppIcon name={tab.icon} filled={isActive} size={20} />
               <span
                 className={`mt-0.5 text-[11px] font-semibold leading-none tracking-[0.01em] transition-opacity duration-150 ${
-                  condensed ? "sr-only" : "opacity-100"
+                  condensed ? "opacity-0" : "opacity-100"
                 }`}
               >
                 {tab.label}

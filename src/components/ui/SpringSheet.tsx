@@ -57,6 +57,9 @@ export function SpringSheet({
     initialDetent === "medium" && !allowMedium ? "large" : initialDetent;
 
   const [viewportHeight, setViewportHeight] = useState(844);
+  const [headerHeight, setHeaderHeight] = useState(
+    title || subtitle || headerAction ? 96 : 44
+  );
   const [activeDetent, setActiveDetent] = useState<SheetDetent>(
     resolvedInitialDetent
   );
@@ -69,6 +72,20 @@ export function SpringSheet({
   const dragStartYRef = useRef(0);
   const samplesRef = useRef<PointerSample[]>([]);
   const sheetRef = useRef<HTMLDivElement | null>(null);
+  const headerRef = useRef<HTMLDivElement | null>(null);
+  const grabberRef = useRef<HTMLDivElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const prevOverflowRef = useRef("");
+  const wasOpenRef = useRef(false);
+
+  const onCloseRef = useRef(onClose);
+  const prefersReducedMotionRef = useRef(prefersReducedMotion);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+  useEffect(() => {
+    prefersReducedMotionRef.current = prefersReducedMotion;
+  }, [prefersReducedMotion]);
 
   const { largeTop, mediumTop, dismissTop } = computeDetentTops(viewportHeight);
 
@@ -88,11 +105,30 @@ export function SpringSheet({
     return () => window.removeEventListener("resize", syncViewport);
   }, []);
 
+  useEffect(() => {
+    if (!open || !headerRef.current) {
+      return;
+    }
+    const headerEl = headerRef.current;
+    const syncHeaderHeight = () => {
+      if (headerEl.offsetHeight > 0) {
+        setHeaderHeight(headerEl.offsetHeight);
+      }
+    };
+    syncHeaderHeight();
+
+    if (typeof ResizeObserver === "function") {
+      const observer = new ResizeObserver(syncHeaderHeight);
+      observer.observe(headerEl);
+      return () => observer.disconnect();
+    }
+  }, [open, title, subtitle, headerAction]);
+
   const snapToY = useCallback(
     (targetY: number, velocity = 0, onComplete?: () => void) => {
       activeAnimRef.current?.stop();
 
-      if (prefersReducedMotion) {
+      if (prefersReducedMotionRef.current) {
         y.set(targetY);
         onComplete?.();
         return;
@@ -108,53 +144,83 @@ export function SpringSheet({
       });
       activeAnimRef.current = controls;
     },
-    [prefersReducedMotion, y]
+    [y]
   );
 
+  // Transition effect: only runs entrance animation + detent reset when open changes false -> true
   useEffect(() => {
     if (!open) {
+      if (wasOpenRef.current) {
+        wasOpenRef.current = false;
+        document.body.style.overflow = prevOverflowRef.current;
+        activeAnimRef.current?.stop();
+        const restoreTarget = previousFocusRef.current;
+        previousFocusRef.current = null;
+        if (
+          restoreTarget &&
+          typeof restoreTarget.focus === "function" &&
+          restoreTarget.isConnected
+        ) {
+          requestAnimationFrame(() => {
+            restoreTarget.focus({ preventScroll: true });
+          });
+        }
+      }
       return;
     }
 
-    const startDetent =
-      initialDetent === "medium" && !allowMedium ? "large" : initialDetent;
-    setActiveDetent(startDetent);
-    const restingY = targetForDetent(startDetent);
+    if (!wasOpenRef.current) {
+      wasOpenRef.current = true;
+      prevOverflowRef.current = document.body.style.overflow;
+      document.body.style.overflow = "hidden";
+      previousFocusRef.current =
+        document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null;
+      requestAnimationFrame(() => {
+        grabberRef.current?.focus({ preventScroll: true });
+      });
 
-    if (prefersReducedMotion) {
-      y.set(restingY);
-    } else {
-      y.set(dismissTop);
-      snapToY(restingY, 0);
+      const startDetent: SheetDetent =
+        initialDetent === "medium" && !allowMedium ? "large" : initialDetent;
+      setActiveDetent(startDetent);
+
+      const currentViewport =
+        typeof window !== "undefined" ? window.innerHeight : 844;
+      const tops = computeDetentTops(currentViewport);
+      const restingY =
+        startDetent === "large" ? tops.largeTop : tops.mediumTop;
+
+      if (prefersReducedMotionRef.current) {
+        y.set(restingY);
+      } else {
+        y.set(tops.dismissTop);
+        snapToY(restingY, 0);
+      }
     }
-
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
-        onClose();
+        onCloseRef.current();
       }
     };
     window.addEventListener("keydown", onKeyDown);
 
     return () => {
-      document.body.style.overflow = prevOverflow;
       window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open, allowMedium, initialDetent, snapToY, y]);
+
+  // Safety cleanup on unmount
+  useEffect(() => {
+    return () => {
+      if (wasOpenRef.current) {
+        document.body.style.overflow = prevOverflowRef.current;
+      }
       activeAnimRef.current?.stop();
     };
-  }, [
-    allowMedium,
-    dismissTop,
-    initialDetent,
-    onClose,
-    open,
-    prefersReducedMotion,
-    snapToY,
-    targetForDetent,
-    y,
-  ]);
+  }, []);
 
   const computeVelocityPxPerSec = (): number => {
     const samples = samplesRef.current;
@@ -225,7 +291,6 @@ export function SpringSheet({
     }
 
     if (!movedSignificantlyRef.current) {
-      // Tap on grabber cycles between medium and large detents
       if (allowMedium && detents.includes("large")) {
         const nextDetent: SheetDetent =
           activeDetent === "medium" ? "large" : "medium";
@@ -249,11 +314,11 @@ export function SpringSheet({
 
     if (decision.action === "dismiss") {
       triggerHaptic("light");
-      if (prefersReducedMotion) {
-        onClose();
+      if (prefersReducedMotionRef.current) {
+        onCloseRef.current();
       } else {
         snapToY(dismissTop, velocityY, () => {
-          onClose();
+          onCloseRef.current();
         });
       }
       return;
@@ -263,6 +328,12 @@ export function SpringSheet({
     triggerHaptic("light");
     snapToY(decision.targetY, velocityY);
   };
+
+  const currentDetentTop = activeDetent === "medium" ? mediumTop : largeTop;
+  const maxScrollableHeight = Math.max(
+    140,
+    viewportHeight - currentDetentTop - headerHeight
+  );
 
   return (
     <AnimatePresence>
@@ -279,7 +350,7 @@ export function SpringSheet({
             tabIndex={-1}
             onClick={() => {
               triggerHaptic("light");
-              onClose();
+              onCloseRef.current();
             }}
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -292,8 +363,7 @@ export function SpringSheet({
             ref={sheetRef}
             style={{
               y,
-              height: viewportHeight - largeTop + 48,
-              paddingBottom: "max(24px, env(safe-area-inset-bottom))",
+              height: viewportHeight - largeTop + 80,
             }}
             initial={prefersReducedMotion ? { opacity: 0 } : undefined}
             animate={prefersReducedMotion ? { opacity: 1 } : undefined}
@@ -307,7 +377,9 @@ export function SpringSheet({
             }
             className="fixed inset-x-0 top-0 mx-auto flex w-full max-w-xl flex-col overflow-hidden rounded-t-[32px] border-t border-x border-[var(--border-hairline)] bg-[var(--surface-1)] shadow-[var(--shadow-sheet)]"
           >
+            {/* Drag-to-dismiss touch handle scoped strictly to grabber/header */}
             <div
+              ref={headerRef}
               onPointerDown={(e) => {
                 if (
                   e.target instanceof HTMLElement &&
@@ -323,6 +395,7 @@ export function SpringSheet({
               className="shrink-0 touch-none select-none"
             >
               <div
+                ref={grabberRef}
                 role="button"
                 tabIndex={0}
                 aria-label="Arrastar ou tocar para ajustar altura do painel"
@@ -364,7 +437,14 @@ export function SpringSheet({
               )}
             </div>
 
-            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pt-4 pb-8">
+            {/* Scrollable body constrained to visible detent viewport so bottom items remain reachable */}
+            <div
+              className="touch-pan-y overflow-y-auto overscroll-y-contain px-5 pt-4"
+              style={{
+                maxHeight: maxScrollableHeight,
+                paddingBottom: "max(28px, env(safe-area-inset-bottom))",
+              }}
+            >
               {children}
             </div>
           </motion.div>

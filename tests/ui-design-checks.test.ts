@@ -124,10 +124,13 @@ describe("Apple HIG Physics & Design Hygiene", () => {
     expect(tokensCss).toContain("prefers-color-scheme: light");
     expect(tokensCss).toContain("prefers-reduced-motion: reduce");
     expect(tokensCss).toContain("prefers-reduced-transparency: reduce");
+    expect(tokensCss).toContain(
+      "@media (prefers-reduced-transparency: reduce) and (prefers-color-scheme: dark)"
+    );
     expect(tokensCss).toContain("prefers-contrast: more");
   });
 
-  it("keeps LiquidGlassTabBar to the 4 core tabs without an embedded + button and excludes sparkles from AppIcon", () => {
+  it("keeps LiquidGlassTabBar to the 4 core tabs without an embedded + button, scopes SpringSheet scroll/focus, and avoids unstable input keys", () => {
     const tabBarSource = fs.readFileSync(
       path.join(process.cwd(), "src/components/ui/LiquidGlassTabBar.tsx"),
       "utf8"
@@ -136,12 +139,29 @@ describe("Apple HIG Physics & Design Hygiene", () => {
       path.join(process.cwd(), "src/components/ui/AppIcon.tsx"),
       "utf8"
     );
+    const springSheetSource = fs.readFileSync(
+      path.join(process.cwd(), "src/components/ui/SpringSheet.tsx"),
+      "utf8"
+    );
+    const onboardingSource = fs.readFileSync(
+      path.join(process.cwd(), "src/app/(auth)/onboarding/page.tsx"),
+      "utf8"
+    );
 
     expect(tabBarSource).toContain("Hoje");
     expect(tabBarSource).toContain("Dieta");
     expect(tabBarSource).toContain("Treino");
     expect(tabBarSource).toContain("Tandem");
+    expect(tabBarSource).toContain("SCROLL_DEADZONE_PX = 8");
     expect(tabBarSource).not.toContain('name="plus"');
     expect(appIconSource).not.toContain("sparkles");
+    expect(springSheetSource).toContain("touch-pan-y");
+    expect(springSheetSource).toContain("overscroll-y-contain");
+    expect(springSheetSource).toContain("maxScrollableHeight");
+    expect(springSheetSource).toContain("wasOpenRef");
+    expect(springSheetSource).toContain("onCloseRef");
+    expect(onboardingSource).toContain("key={`slot-${slotIdx}`}");
+    expect(onboardingSource).toContain("key={`day-${dayIdx}`}");
+    expect(onboardingSource).toContain("BufferedNumericInput");
   });
 });

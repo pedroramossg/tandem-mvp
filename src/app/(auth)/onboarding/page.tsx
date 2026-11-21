@@ -73,6 +73,71 @@ const GOAL_OPTIONS: ReadonlyArray<{
 const WORKOUT_DAYS_CHOICES = [2, 3, 4, 5, 6] as const;
 const WATER_CHOICES_ML = [1500, 2000, 2500, 3000] as const;
 
+interface BufferedNumericInputProps {
+  value: number;
+  min: number;
+  max: number;
+  ariaLabel: string;
+  onCommit: (next: number) => void;
+  className?: string;
+}
+
+function BufferedNumericInput({
+  value,
+  min,
+  max,
+  ariaLabel,
+  onCommit,
+  className = "",
+}: BufferedNumericInputProps) {
+  const [draft, setDraft] = useState(String(value));
+  const focusedRef = useRef(false);
+
+  useEffect(() => {
+    if (!focusedRef.current) {
+      setDraft(String(value));
+    }
+  }, [value]);
+
+  const clampValue = (raw: string): number => {
+    const parsed = Number.parseInt(raw, 10);
+    if (!Number.isFinite(parsed)) {
+      return value;
+    }
+    return Math.max(min, Math.min(max, parsed));
+  };
+
+  return (
+    <input
+      type="text"
+      inputMode="numeric"
+      pattern="[0-9]*"
+      aria-label={ariaLabel}
+      value={draft}
+      onFocus={() => {
+        focusedRef.current = true;
+      }}
+      onChange={(e) => {
+        const cleaned = e.target.value.replace(/[^\d]/g, "");
+        setDraft(cleaned);
+        if (cleaned !== "") {
+          const n = Number.parseInt(cleaned, 10);
+          if (Number.isFinite(n) && n >= min && n <= max) {
+            onCommit(n);
+          }
+        }
+      }}
+      onBlur={() => {
+        focusedRef.current = false;
+        const committed = draft.trim() === "" ? value : clampValue(draft);
+        setDraft(String(committed));
+        onCommit(committed);
+      }}
+      className={className}
+    />
+  );
+}
+
 export default function OnboardingPage() {
   const router = useRouter();
 
@@ -1085,7 +1150,7 @@ export default function OnboardingPage() {
 
                 {parsedDiet.slots.map((slot, slotIdx) => (
                   <GroupedSection
-                    key={`${slotIdx}-${slot.name}`}
+                    key={`slot-${slotIdx}`}
                     title={`Refeição ${slotIdx + 1}`}
                     rightLabel={slot.timeHint ?? `${slot.options.length} opções`}
                   >
@@ -1438,7 +1503,7 @@ export default function OnboardingPage() {
 
                   return (
                     <GroupedSection
-                      key={`${dayIdx}-${day.label}`}
+                      key={`day-${dayIdx}`}
                       title={
                         day.dayOfWeek !== null && day.dayOfWeek !== undefined
                           ? WEEKDAY_NAMES_PT[day.dayOfWeek] ?? `Dia ${dayIdx + 1}`
@@ -1523,16 +1588,12 @@ export default function OnboardingPage() {
                           <div className="flex flex-wrap items-center gap-2">
                             <label className="flex min-h-[36px] items-center gap-1 rounded-xl bg-[var(--surface-3)] px-2.5 text-xs text-[var(--text-secondary)]">
                               <span>Séries</span>
-                              <input
-                                type="number"
+                              <BufferedNumericInput
                                 min={1}
                                 max={20}
-                                inputMode="numeric"
-                                aria-label={`Séries de ${ex.name}`}
+                                ariaLabel={`Séries de ${ex.name}`}
                                 value={ex.targetSets}
-                                onChange={(e) => {
-                                  const n = Number.parseInt(e.target.value, 10);
-                                  if (!Number.isFinite(n)) return;
+                                onCommit={(nextSets) => {
                                   setParsedWorkout((prev) => {
                                     if (!prev) return prev;
                                     const nextDays = [...prev.days];
@@ -1541,7 +1602,7 @@ export default function OnboardingPage() {
                                     ];
                                     nextExercises[exIdx] = {
                                       ...nextExercises[exIdx],
-                                      targetSets: Math.max(1, Math.min(20, n)),
+                                      targetSets: nextSets,
                                     };
                                     nextDays[dayIdx] = {
                                       ...nextDays[dayIdx],
@@ -1586,17 +1647,12 @@ export default function OnboardingPage() {
 
                             <label className="flex min-h-[36px] items-center gap-1 rounded-xl bg-[var(--surface-3)] px-2.5 text-xs text-[var(--text-secondary)]">
                               <span>Descanso</span>
-                              <input
-                                type="number"
+                              <BufferedNumericInput
                                 min={0}
                                 max={600}
-                                step={15}
-                                inputMode="numeric"
-                                aria-label={`Descanso em segundos de ${ex.name}`}
+                                ariaLabel={`Descanso em segundos de ${ex.name}`}
                                 value={ex.restSeconds}
-                                onChange={(e) => {
-                                  const n = Number.parseInt(e.target.value, 10);
-                                  if (!Number.isFinite(n)) return;
+                                onCommit={(nextRest) => {
                                   setParsedWorkout((prev) => {
                                     if (!prev) return prev;
                                     const nextDays = [...prev.days];
@@ -1605,10 +1661,7 @@ export default function OnboardingPage() {
                                     ];
                                     nextExercises[exIdx] = {
                                       ...nextExercises[exIdx],
-                                      restSeconds: Math.max(
-                                        0,
-                                        Math.min(600, n)
-                                      ),
+                                      restSeconds: nextRest,
                                     };
                                     nextDays[dayIdx] = {
                                       ...nextDays[dayIdx],
