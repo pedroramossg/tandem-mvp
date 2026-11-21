@@ -1,0 +1,29 @@
+declare global {
+  var __tandemOtelStarted: boolean | undefined;
+}
+
+export async function register(): Promise<void> {
+  if (process.env.NEXT_RUNTIME !== "nodejs") {
+    return;
+  }
+  if (globalThis.__tandemOtelStarted) {
+    return;
+  }
+  globalThis.__tandemOtelStarted = true;
+
+  const [{ NodeSDK }, { getNodeAutoInstrumentations }] = await Promise.all([
+    import("@opentelemetry/sdk-node"),
+    import("@opentelemetry/auto-instrumentations-node"),
+  ]);
+
+  const sdk = new NodeSDK({
+    serviceName: process.env.OTEL_SERVICE_NAME ?? "tandem-web",
+    instrumentations: [
+      getNodeAutoInstrumentations({
+        "@opentelemetry/instrumentation-fs": { enabled: false },
+      }),
+    ],
+  });
+
+  sdk.start();
+}
