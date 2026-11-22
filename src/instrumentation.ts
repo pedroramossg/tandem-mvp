@@ -18,8 +18,8 @@ export async function register(): Promise<void> {
   globalThis.__tandemOtelStarted = true;
 
   const [{ NodeSDK }, { getNodeAutoInstrumentations }] = await Promise.all([
-    import("@opentelemetry/sdk-node"),
-    import("@opentelemetry/auto-instrumentations-node"),
+    import(/* webpackIgnore: true */ "@opentelemetry/sdk-node"),
+    import(/* webpackIgnore: true */ "@opentelemetry/auto-instrumentations-node"),
   ]);
 
   const sdk = new NodeSDK({

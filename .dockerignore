@@ -1,0 +1,18 @@
+node_modules
+.next
+.git
+.env
+.env.*
+.worktrees
+.superpowers
+data
+uploads
+apollo
+opal
+Cal AI iOS Onboarding
+Hevy iOS Logging a workout
+playwright-report
+test-results
+*.log
+*.txt
+tsconfig.tsbuildinfo
