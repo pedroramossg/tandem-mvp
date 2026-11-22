@@ -9,6 +9,55 @@ export { isAllowedPushEndpoint };
 
 export const PUSH_QUEUE_NAME = "tandem-push";
 
+const HH_MM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
+const DEFAULT_MEAL_REMINDERS = ["09:00", "12:30", "16:00", "20:00"];
+const DEFAULT_STREAK_WARNING_HOUR = 20;
+
+export interface ParsedNotificationPrefs {
+  mealReminders: string[];
+  streakWarningHour: number;
+  pushPartnerEvents: boolean;
+}
+
+/**
+ * Normalizes `users.notification_prefs` JSONB with safe defaults.
+ */
+export function parseNotificationPrefs(raw: unknown): ParsedNotificationPrefs {
+  const obj =
+    raw && typeof raw === "object" && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {};
+
+  const rawReminders = Array.isArray(obj.mealReminders)
+    ? obj.mealReminders
+    : DEFAULT_MEAL_REMINDERS;
+  const mealReminders = Array.from(
+    new Set(
+      rawReminders
+        .filter((item): item is string => typeof item === "string")
+        .map((item) => item.trim())
+        .filter((item) => HH_MM_RE.test(item))
+    )
+  ).slice(0, 12);
+
+  const rawHour =
+    typeof obj.streakWarningHour === "number" &&
+    Number.isInteger(obj.streakWarningHour) &&
+    obj.streakWarningHour >= 0 &&
+    obj.streakWarningHour <= 23
+      ? obj.streakWarningHour
+      : DEFAULT_STREAK_WARNING_HOUR;
+
+  const pushPartnerEvents =
+    typeof obj.pushPartnerEvents === "boolean" ? obj.pushPartnerEvents : true;
+
+  return {
+    mealReminders,
+    streakWarningHour: rawHour,
+    pushPartnerEvents,
+  };
+}
+
 export type PushJobType =
   | "nudge"
   | "feed_post"
@@ -168,12 +217,79 @@ export function getPushQueue(): Queue<PushJobData> | null {
 }
 
 /**
- * Enqueues an asynchronous push notification or maintenance job onto `tandem-push`.
+ * Returns `true` when push notifications should be delivered inline inside the
+ * HTTP request (serverless Vercel deployments without a persistent worker).
+ */
+export function shouldDeliverPushInline(): boolean {
+  const mode = process.env.PUSH_DELIVERY_MODE?.trim().toLowerCase();
+  if (mode === "inline") {
+    return true;
+  }
+  if (mode === "queue") {
+    return false;
+  }
+  if (process.env.VITEST === "true" || process.env.NODE_ENV === "test") {
+    return false;
+  }
+  return process.env.VERCEL === "1";
+}
+
+/**
+ * Checks recipient notification preferences (for partner events) and sends the
+ * formatted Web Push notification immediately.
+ */
+export async function deliverPushJob(
+  data: PushJobData
+): Promise<{ sent?: number; pruned?: number; skipped?: boolean; reason?: string }> {
+  if (!data || typeof data !== "object") {
+    return { skipped: true, reason: "missing_job_data" };
+  }
+
+  if (data.type === "midnight_rollover") {
+    return { sent: 0, pruned: 0, skipped: true };
+  }
+
+  if (!("userId" in data)) {
+    return { skipped: true, reason: "missing_job_data" };
+  }
+
+  if (
+    data.type === "nudge" ||
+    data.type === "feed_post" ||
+    data.type === "feed_comment" ||
+    data.type === "feed_reaction"
+  ) {
+    const prefRes = await query<{ notification_prefs: unknown }>(
+      `SELECT notification_prefs FROM users WHERE id = $1 LIMIT 1`,
+      [data.userId]
+    );
+    const prefs = parseNotificationPrefs(prefRes.rows[0]?.notification_prefs);
+    if (!prefs.pushPartnerEvents) {
+      return { skipped: true, reason: "partner_events_disabled" };
+    }
+  }
+
+  const payload = buildPushPayload(data);
+  if (!payload) {
+    return { sent: 0, pruned: 0, skipped: true };
+  }
+
+  return sendWebPushToUser(data.userId, payload);
+}
+
+/**
+ * Enqueues an asynchronous push notification or maintenance job onto `tandem-push`,
+ * or delivers it immediately inline when running in serverless `inline` mode.
  */
 export async function enqueuePushNotification(
   job: PushJobData,
   opts?: JobsOptions
 ): Promise<Job<PushJobData> | null> {
+  if (shouldDeliverPushInline()) {
+    await deliverPushJob(job);
+    return null;
+  }
+
   const queue = getPushQueue();
   if (!queue) {
     return null;

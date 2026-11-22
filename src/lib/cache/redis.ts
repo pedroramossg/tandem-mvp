@@ -51,7 +51,8 @@ export function getRedis(): Redis | null {
 
   const client = new Redis(redisUrl, {
     maxRetriesPerRequest: 2,
-    enableReadyCheck: true,
+    enableReadyCheck: false,
+    connectTimeout: 5_000,
     lazyConnect: true,
   });
 

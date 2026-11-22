@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
+    "vercel-build": "sh -c 'if [ -n \"$DATABASE_URL\" ]; then npm run migrate; fi && next build'",
     "start": "next start",
     "start:prod": "tsx src/lib/db/migrate.ts && next start",
     "test": "vitest run",

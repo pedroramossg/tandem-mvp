@@ -85,6 +85,10 @@ import {
   DELETE as pushSubscribeDelete,
 } from "../src/app/api/push/subscribe/route";
 import {
+  GET as cronNotificationsGet,
+  POST as cronNotificationsPost,
+} from "../src/app/api/internal/cron/notifications/route";
+import {
   ACCESS_COOKIE_NAME,
   hashSignal,
   signAccessToken,
@@ -1698,6 +1702,131 @@ describe("Social Feed Security, IDOR, Push & Worker", () => {
     );
     for (const sql of mutationStatements) {
       expect(sql).not.toMatch(/\b(meal_logs|workout_sessions|user_streaks|couples)\b/i);
+    }
+  });
+
+  it("delivers Web Push directly inline when PUSH_DELIVERY_MODE=inline without BullMQ", async () => {
+    const prevMode = process.env.PUSH_DELIVERY_MODE;
+    const prevPub = process.env.VAPID_PUBLIC_KEY;
+    const prevPriv = process.env.VAPID_PRIVATE_KEY;
+
+    try {
+      process.env.PUSH_DELIVERY_MODE = "inline";
+      process.env.VAPID_PUBLIC_KEY = "test-public-key";
+      process.env.VAPID_PRIVATE_KEY = "test-private-key";
+      process.env.REDIS_URL = "redis://127.0.0.1:6399";
+      resetPushQueueForTests();
+
+      mockQuery
+        .mockResolvedValueOnce({
+          rows: [{ notification_prefs: { pushPartnerEvents: true } }],
+        })
+        .mockResolvedValueOnce({
+          rows: [
+            {
+              id: "sub-inline-1",
+              endpoint: "https://web.push.apple.com/QInlineTestEndpoint",
+              p256dh: "p256dh-val",
+              auth: "auth-val",
+            },
+          ],
+        });
+      mockWebPushSendNotification.mockResolvedValueOnce({ statusCode: 201 });
+
+      const result = await enqueuePushNotification({
+        type: "nudge",
+        userId: USER_B_ID,
+        coupleId: COUPLE_A_ID,
+        senderId: USER_A_ID,
+        senderName: "Pedro",
+        message: "Bora treinar!",
+      });
+
+      expect(result).toBeNull();
+      expect(mockQueueAdd).not.toHaveBeenCalled();
+      expect(mockWebPushSendNotification).toHaveBeenCalledTimes(1);
+
+      // Respects pushPartnerEvents: false in inline mode too
+      vi.clearAllMocks();
+      mockQuery.mockResolvedValueOnce({
+        rows: [{ notification_prefs: { pushPartnerEvents: false } }],
+      });
+
+      await enqueuePushNotification({
+        type: "feed_comment",
+        userId: USER_B_ID,
+        coupleId: COUPLE_A_ID,
+        postId: POST_1_ID,
+        authorId: USER_A_ID,
+        authorName: "Pedro",
+        commentPreview: "Boa!",
+      });
+
+      expect(mockQueueAdd).not.toHaveBeenCalled();
+      expect(mockWebPushSendNotification).not.toHaveBeenCalled();
+    } finally {
+      if (prevMode === undefined) delete process.env.PUSH_DELIVERY_MODE;
+      else process.env.PUSH_DELIVERY_MODE = prevMode;
+      if (prevPub === undefined) delete process.env.VAPID_PUBLIC_KEY;
+      else process.env.VAPID_PUBLIC_KEY = prevPub;
+      if (prevPriv === undefined) delete process.env.VAPID_PRIVATE_KEY;
+      else process.env.VAPID_PRIVATE_KEY = prevPriv;
+      delete process.env.REDIS_URL;
+      resetPushQueueForTests();
+    }
+  });
+
+  it("secures GET/POST /api/internal/cron/notifications with CRON_SECRET and runs sweep + rollover", async () => {
+    const prevCronSecret = process.env.CRON_SECRET;
+
+    try {
+      delete process.env.CRON_SECRET;
+      const missingSecretRes = await cronNotificationsGet(
+        new NextRequest("http://localhost:3000/api/internal/cron/notifications", {
+          method: "GET",
+        })
+      );
+      expect(missingSecretRes.status).toBe(503);
+
+      process.env.CRON_SECRET = "super-cron-secret-123";
+      const wrongAuthRes = await cronNotificationsGet(
+        new NextRequest("http://localhost:3000/api/internal/cron/notifications", {
+          method: "GET",
+          headers: { authorization: "Bearer wrong-secret" },
+        })
+      );
+      expect(wrongAuthRes.status).toBe(401);
+
+      mockQuery.mockResolvedValue({ rows: [] });
+      const validGetRes = await cronNotificationsGet(
+        new NextRequest("http://localhost:3000/api/internal/cron/notifications", {
+          method: "GET",
+          headers: { authorization: "Bearer super-cron-secret-123" },
+        })
+      );
+      expect(validGetRes.status).toBe(200);
+      const getBody = await validGetRes.json();
+      expect(getBody.ok).toBe(true);
+      expect(getBody.notifications).toEqual({
+        evaluatedUsers: 0,
+        mealRemindersQueued: 0,
+        streakWarningsQueued: 0,
+      });
+      expect(getBody.rollover).toBeDefined();
+
+      mockQuery.mockResolvedValue({ rows: [] });
+      const validPostRes = await cronNotificationsPost(
+        new NextRequest("http://localhost:3000/api/internal/cron/notifications", {
+          method: "POST",
+          headers: { "x-cron-secret": "super-cron-secret-123" },
+        })
+      );
+      expect(validPostRes.status).toBe(200);
+      const postBody = await validPostRes.json();
+      expect(postBody.ok).toBe(true);
+    } finally {
+      if (prevCronSecret === undefined) delete process.env.CRON_SECRET;
+      else process.env.CRON_SECRET = prevCronSecret;
     }
   });
 });
