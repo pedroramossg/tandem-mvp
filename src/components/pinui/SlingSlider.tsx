@@ -44,18 +44,18 @@ import "./sling-slider.css";
    running off the screen. Every pointer position is read back in the
    slider's own units, so dragging and aiming are exact at any scale. */
 
-/* ── geometry, from the Figma frame ─────────────────────── */
-const N = 59; // bars
-const PITCH = 10; // bar centre to bar centre, px
-const BAR_W = 3; // solid bar
-const BAR_H = 48;
-const DIM_W = 1; // faint bar
-const DIM_H = 32;
-const BALL = 12;
+/* ── geometry, mobile-ergonomic scale ───────────────────── */
+const N = 31; // bars
+const PITCH = 12; // bar centre to bar centre, px
+const BAR_W = 4; // solid bar
+const BAR_H = 44;
+const DIM_W = 2; // faint bar
+const DIM_H = 26;
+const BALL = 20;
 const BALL_GAP = 8; // head tip to ball
-const STAGE_H = 96;
-const TRACK = (N - 1) * PITCH; // first bar centre to last
-const REST_Y = -(BAR_H / 2 + BALL_GAP + BALL / 2); // ball centre at rest: -38
+const STAGE_H = 84;
+const TRACK = (N - 1) * PITCH; // first bar centre to last (360px)
+const REST_Y = -(BAR_H / 2 + BALL_GAP + BALL / 2); // ball centre at rest: -40
 
 /* ── physics ────────────────────────────────────────────── */
 const STEP = 1 / 240;
@@ -77,11 +77,11 @@ const RIDE_K = 900;
 const RIDE_C = 40;
 
 /* ── the sling ──────────────────────────────────────────── */
-const GRAB_R = 22; // how close to the ball counts as grabbing it
-const FINGER_R = 24; // …and on touch, at least this many screen px, at any scale
-const PULL_MAX = 96; // the band stretches no further than this, px
+const GRAB_R = 28; // how close to the ball counts as grabbing it
+const FINGER_R = 34; // …and on touch, at least this many screen px, at any scale
+const PULL_MAX = 80; // the band stretches no further than this, px
 const PULL_MIN = 10; // shorter than this on release: put it back
-const POWER = 5; // px of travel per px of sideways pull
+const POWER = 3.8; // px of travel per px of sideways pull
 const GRAVITY = 5200; // with the lift below, a 240 px shot ≈ the Figma arc
 const LIFT = 46; // apex above the higher end, px…
 const LIFT_PER_PX = 0.28; // …plus this much per px travelled…
@@ -89,10 +89,9 @@ const LIFT_PER_DOWN = 0.9; // …plus this much per px pulled down
 const BOUNCE = 0.38; // vertical energy kept per hop
 /* the highest the ball may fly, above the bars' centre. A long throw pulled
    down hard would otherwise lob ~330 px up, out of any box it sits in; the
-   slider reserves exactly this much room above itself (sling-slider.css,
-   .psling__body), so the arc and the flight are always inside its own box.
-   The reference shot (240 px) peaks at ~151, so ordinary throws never meet it. */
-const CEIL = 150;
+   slider reserves room above itself (sling-slider.css, .psling__body), so
+   the arc and the flight stay cleanly contained. */
+const CEIL = 96;
 const HOP_MIN = 140; // px/s: slower than this and it has landed
 
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));

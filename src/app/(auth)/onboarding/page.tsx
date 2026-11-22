@@ -84,7 +84,17 @@ const GOAL_OPTIONS: ReadonlyArray<{
 
 const WORKOUT_DAYS_CHOICES = [2, 3, 4, 5, 6] as const;
 const WATER_CHOICES_ML = [1500, 2000, 2500, 3000] as const;
-const APPLE_EASE = [0.22, 1, 0.36, 1] as const;
+const STEP_SPRING = {
+  type: "spring",
+  stiffness: 360,
+  damping: 32,
+  mass: 0.85,
+} as const;
+const CASCADE_SPRING = {
+  type: "spring",
+  stiffness: 380,
+  damping: 30,
+} as const;
 
 interface BufferedNumericInputProps {
   value: number;
@@ -185,8 +195,8 @@ export default function OnboardingPage() {
   const [kcalTargetInput, setKcalTargetInput] = useState("");
 
   // Step 3: Interactive body metrics (SlingSlider)
-  const [heightCm, setHeightCm] = useState<number>(172);
-  const [weightKg, setWeightKg] = useState<number>(72);
+  const [heightCm, setHeightCm] = useState<number>(170);
+  const [weightKg, setWeightKg] = useState<number>(70);
   const [metricsTouched, setMetricsTouched] = useState(false);
 
   // Step 4: Diet SSE parsing & editable preview
@@ -230,19 +240,15 @@ export default function OnboardingPage() {
         };
         if (
           typeof parsed.heightCm === "number" &&
-          Number.isFinite(parsed.heightCm) &&
-          parsed.heightCm >= 140 &&
-          parsed.heightCm <= 215
+          Number.isFinite(parsed.heightCm)
         ) {
-          setHeightCm(Math.round(parsed.heightCm));
+          setHeightCm(Math.min(185, Math.max(145, Math.round(parsed.heightCm))));
         }
         if (
           typeof parsed.weightKg === "number" &&
-          Number.isFinite(parsed.weightKg) &&
-          parsed.weightKg >= 40 &&
-          parsed.weightKg <= 150
+          Number.isFinite(parsed.weightKg)
         ) {
-          setWeightKg(Math.round(parsed.weightKg));
+          setWeightKg(Math.min(110, Math.max(45, Math.round(parsed.weightKg))));
         }
       }
     } catch {
@@ -899,30 +905,27 @@ export default function OnboardingPage() {
       )}
 
       {/* Main Step Viewport */}
-      <div className="mt-4 flex-1 pb-6">
-        <AnimatePresence mode="wait" initial={false}>
+      <div className="relative mt-4 flex-1 pb-6">
+        <AnimatePresence mode="popLayout" initial={false}>
           <motion.div
             key={step}
             initial={
               prefersReducedMotion
                 ? { opacity: 0 }
-                : { opacity: 0, x: navDir * 24, filter: "blur(3px)" }
+                : { opacity: 0, x: navDir * 28, scale: 0.985 }
             }
-            animate={
-              prefersReducedMotion
-                ? { opacity: 1 }
-                : { opacity: 1, x: 0, filter: "blur(0px)" }
-            }
+            animate={{ opacity: 1, x: 0, scale: 1 }}
             exit={
               prefersReducedMotion
                 ? { opacity: 0 }
-                : { opacity: 0, x: navDir * -20, filter: "blur(2px)" }
+                : { opacity: 0, x: navDir * -24, scale: 0.985 }
             }
             transition={
               prefersReducedMotion
-                ? { duration: 0.16 }
-                : { duration: 0.24, ease: APPLE_EASE }
+                ? { duration: 0.14 }
+                : STEP_SPRING
             }
+            className="w-full"
           >
             {step === 1 && (
               <div className="space-y-6">
@@ -1149,13 +1152,16 @@ export default function OnboardingPage() {
                 <div className="space-y-4">
                   {goal !== null && (
                     <motion.div
+                      layout={!prefersReducedMotion}
                       initial={
                         prefersReducedMotion
                           ? false
-                          : { opacity: 0, y: -6, filter: "blur(2px)" }
+                          : { opacity: 0, y: 10, scale: 0.98 }
                       }
-                      animate={{ opacity: 1, y: 0, filter: "blur(0px)" }}
-                      transition={{ duration: 0.24, ease: APPLE_EASE }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      transition={
+                        prefersReducedMotion ? { duration: 0 } : CASCADE_SPRING
+                      }
                       className="space-y-1"
                     >
                       <p className="opal-blurred-past text-[18px] font-semibold leading-snug">
@@ -1176,13 +1182,16 @@ export default function OnboardingPage() {
 
                   {goal !== null && weeklyWorkoutDays !== null && (
                     <motion.div
+                      layout={!prefersReducedMotion}
                       initial={
                         prefersReducedMotion
                           ? false
-                          : { opacity: 0, y: -6, filter: "blur(2px)" }
+                          : { opacity: 0, y: 10, scale: 0.98 }
                       }
-                      animate={{ opacity: 1, y: 0, filter: "blur(0px)" }}
-                      transition={{ duration: 0.24, ease: APPLE_EASE }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      transition={
+                        prefersReducedMotion ? { duration: 0 } : CASCADE_SPRING
+                      }
                       className="space-y-1"
                     >
                       <p className="opal-blurred-past text-[18px] font-semibold leading-snug">
@@ -1202,250 +1211,310 @@ export default function OnboardingPage() {
                   )}
 
                   {/* Active Crisp Question */}
-                  <AnimatePresence mode="wait" initial={false}>
-                    <motion.h1
-                      key={
-                        goal === null
-                          ? "q-goal"
+                  <div className="relative">
+                    <AnimatePresence mode="popLayout" initial={false}>
+                      <motion.h1
+                        key={
+                          goal === null
+                            ? "q-goal"
+                            : weeklyWorkoutDays === null
+                              ? "q-days"
+                              : "q-water"
+                        }
+                        layout={!prefersReducedMotion}
+                        initial={
+                          prefersReducedMotion
+                            ? { opacity: 0 }
+                            : { opacity: 0, y: 10, scale: 0.98 }
+                        }
+                        animate={{ opacity: 1, y: 0, scale: 1 }}
+                        exit={
+                          prefersReducedMotion
+                            ? { opacity: 0 }
+                            : { opacity: 0, y: -10, scale: 0.98 }
+                        }
+                        transition={
+                          prefersReducedMotion
+                            ? { duration: 0.12 }
+                            : CASCADE_SPRING
+                        }
+                        className="w-full text-[22px] font-semibold leading-snug tracking-[-0.02em] text-[var(--text-primary)]"
+                      >
+                        {goal === null
+                          ? "Qual é o foco principal de vocês agora?"
                           : weeklyWorkoutDays === null
-                            ? "q-days"
-                            : "q-water"
-                      }
-                      initial={
-                        prefersReducedMotion
-                          ? { opacity: 0 }
-                          : { opacity: 0, y: 8, filter: "blur(2px)" }
-                      }
-                      animate={
-                        prefersReducedMotion
-                          ? { opacity: 1 }
-                          : { opacity: 1, y: 0, filter: "blur(0px)" }
-                      }
-                      exit={
-                        prefersReducedMotion
-                          ? { opacity: 0 }
-                          : { opacity: 0, y: -6, filter: "blur(2px)" }
-                      }
-                      transition={{ duration: 0.24, ease: APPLE_EASE }}
-                      className="text-[22px] font-semibold leading-snug tracking-[-0.02em] text-[var(--text-primary)]"
-                    >
-                      {goal === null
-                        ? "Qual é o foco principal de vocês agora?"
-                        : weeklyWorkoutDays === null
-                          ? "Quantos dias por semana vocês treinam?"
-                          : "Qual a meta diária de água?"}
-                    </motion.h1>
-                  </AnimatePresence>
+                            ? "Quantos dias por semana vocês treinam?"
+                            : "Qual a meta diária de água?"}
+                      </motion.h1>
+                    </AnimatePresence>
+                  </div>
                 </div>
 
                 {/* Cal AI 60px Option Pills */}
-                <AnimatePresence mode="wait" initial={false}>
-                  {goal === null && (
-                    <motion.div
-                      key="stage-goal"
-                      initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 8 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: -6 }}
-                      transition={{ duration: 0.24, ease: APPLE_EASE }}
-                      className="space-y-3"
-                    >
-                      {GOAL_OPTIONS.map((opt, idx) => (
-                        <motion.button
-                          key={opt.id}
-                          type="button"
-                          initial={
-                            prefersReducedMotion
-                              ? false
-                              : { opacity: 0, y: 10, filter: "blur(2px)" }
-                          }
-                          animate={{ opacity: 1, y: 0, filter: "blur(0px)" }}
-                          transition={{
-                            duration: 0.24,
-                            delay: prefersReducedMotion ? 0 : idx * 0.05,
-                            ease: APPLE_EASE,
-                          }}
-                          onClick={() => {
-                            triggerHaptic("light");
-                            setGoal(opt.id);
-                          }}
-                          className="pressable-touch flex min-h-[60px] w-full cursor-pointer items-center gap-3.5 rounded-[22px] border border-[var(--border-hairline)] bg-[var(--surface-pill)] px-4 py-3 text-left transition-colors hover:border-[var(--accent-mint-border)]"
-                        >
-                          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--surface-2)] text-[var(--accent-mint-text)]">
-                            <AppIcon name={opt.icon} size={20} />
-                          </span>
-                          <span className="min-w-0 flex-1">
-                            <span className="block text-[16px] font-medium text-[var(--text-primary)]">
-                              {opt.label}
-                            </span>
-                            <span className="block text-[12px] text-[var(--text-secondary)]">
-                              {opt.subtitle}
-                            </span>
-                          </span>
-                          <span className="h-5 w-5 shrink-0 rounded-full border border-[var(--border-hairline-strong)]" />
-                        </motion.button>
-                      ))}
-                    </motion.div>
-                  )}
-
-                  {/* Opal / Cal AI Circular Numeric Bubbles: Workout Days */}
-                  {goal !== null && weeklyWorkoutDays === null && (
-                    <motion.div
-                      key="stage-days"
-                      initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 8 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: -6 }}
-                      transition={{ duration: 0.24, ease: APPLE_EASE }}
-                      className="flex flex-wrap items-center justify-center gap-3 py-4"
-                    >
-                      {WORKOUT_DAYS_CHOICES.map((days, idx) => (
-                        <motion.button
-                          key={days}
-                          type="button"
-                          initial={
-                            prefersReducedMotion
-                              ? false
-                              : { opacity: 0, scale: 0.9 }
-                          }
-                          animate={{ opacity: 1, scale: 1 }}
-                          transition={{
-                            duration: 0.24,
-                            delay: prefersReducedMotion ? 0 : idx * 0.04,
-                            ease: APPLE_EASE,
-                          }}
-                          onClick={() => {
-                            triggerHaptic("light");
-                            setWeeklyWorkoutDays(days);
-                          }}
-                          className="font-lcd pressable-touch flex h-[68px] w-[68px] cursor-pointer items-center justify-center rounded-full border border-[var(--border-hairline-strong)] bg-[var(--surface-3)] text-[22px] font-semibold text-[var(--text-primary)] transition-colors hover:border-[var(--accent-mint-border)]"
-                        >
-                          {days}
-                        </motion.button>
-                      ))}
-                    </motion.div>
-                  )}
-
-                  {/* Circular Numeric Bubbles: Daily Water + Optional Kcal */}
-                  {goal !== null && weeklyWorkoutDays !== null && (
-                    <motion.div
-                      key="stage-water"
-                      initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 8 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: -6 }}
-                      transition={{ duration: 0.24, ease: APPLE_EASE }}
-                      className="space-y-6"
-                    >
-                      <div className="flex flex-wrap items-center justify-center gap-3 py-2">
-                        {WATER_CHOICES_ML.map((ml, idx) => {
-                          const selected = waterGoalMl === ml;
-                          return (
-                            <motion.button
-                              key={ml}
-                              type="button"
-                              initial={
-                                prefersReducedMotion
-                                  ? false
-                                  : { opacity: 0, scale: 0.9 }
-                              }
-                              animate={{ opacity: 1, scale: 1 }}
-                              transition={{
-                                duration: 0.24,
-                                delay: prefersReducedMotion ? 0 : idx * 0.04,
-                                ease: APPLE_EASE,
-                              }}
-                              onClick={() => {
-                                triggerHaptic("confirm");
-                                setWaterGoalMl(ml);
-                                setWaterChosen(true);
-                              }}
-                              className={`font-lcd pressable-touch flex h-[68px] w-[68px] cursor-pointer flex-col items-center justify-center rounded-full border text-[15px] font-semibold transition-colors ${
-                                selected
-                                  ? "border-[var(--accent-mint-border)] bg-[var(--accent-mint-soft)] text-[var(--accent-mint-text)]"
-                                  : "border-[var(--border-hairline-strong)] bg-[var(--surface-3)] text-[var(--text-primary)]"
-                              }`}
-                            >
-                              <span>{(ml / 1000).toFixed(1)}L</span>
-                            </motion.button>
-                          );
-                        })}
-                      </div>
-
-                      <GroupedSection
-                        title="Calorias (Opcional)"
-                        footer="Se sua dieta for qualitativa (sem contar calorias), deixe em branco."
+                <div className="relative">
+                  <AnimatePresence mode="popLayout" initial={false}>
+                    {goal === null && (
+                      <motion.div
+                        key="stage-goal"
+                        initial={
+                          prefersReducedMotion
+                            ? { opacity: 0 }
+                            : { opacity: 0, y: 12, scale: 0.98 }
+                        }
+                        animate={{ opacity: 1, y: 0, scale: 1 }}
+                        exit={
+                          prefersReducedMotion
+                            ? { opacity: 0 }
+                            : { opacity: 0, y: -10, scale: 0.98 }
+                        }
+                        transition={
+                          prefersReducedMotion
+                            ? { duration: 0.12 }
+                            : CASCADE_SPRING
+                        }
+                        className="w-full space-y-3"
                       >
-                        <label className="flex min-h-[52px] items-center gap-3 px-4 py-2">
-                          <AppIcon
-                            name="flame"
-                            size={18}
-                            className="text-[var(--text-secondary)]"
-                          />
-                          <input
-                            type="number"
-                            min={500}
-                            max={10000}
-                            inputMode="numeric"
-                            value={kcalTargetInput}
-                            onChange={(e) => setKcalTargetInput(e.target.value)}
-                            placeholder="Meta diária de kcal (opcional)"
-                            className="font-lcd w-full bg-transparent text-[16px] text-[var(--text-primary)] placeholder:font-sans placeholder:text-[var(--text-muted)] focus:outline-none focus-visible:outline-none"
-                          />
-                        </label>
-                      </GroupedSection>
+                        {GOAL_OPTIONS.map((opt, idx) => (
+                          <motion.button
+                            key={opt.id}
+                            type="button"
+                            initial={
+                              prefersReducedMotion
+                                ? false
+                                : { opacity: 0, y: 10, scale: 0.98 }
+                            }
+                            animate={{ opacity: 1, y: 0, scale: 1 }}
+                            transition={
+                              prefersReducedMotion
+                                ? { duration: 0 }
+                                : {
+                                    ...CASCADE_SPRING,
+                                    delay: idx * 0.035,
+                                  }
+                            }
+                            onClick={() => {
+                              triggerHaptic("light");
+                              setGoal(opt.id);
+                            }}
+                            className="pressable-touch flex min-h-[60px] w-full cursor-pointer items-center gap-3.5 rounded-[22px] border border-[var(--border-hairline)] bg-[var(--surface-pill)] px-4 py-3 text-left transition-colors hover:border-[var(--accent-mint-border)]"
+                          >
+                            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--surface-2)] text-[var(--accent-mint-text)]">
+                              <AppIcon name={opt.icon} size={20} />
+                            </span>
+                            <span className="min-w-0 flex-1">
+                              <span className="block text-[16px] font-medium text-[var(--text-primary)]">
+                                {opt.label}
+                              </span>
+                              <span className="block text-[12px] text-[var(--text-secondary)]">
+                                {opt.subtitle}
+                              </span>
+                            </span>
+                            <span className="h-5 w-5 shrink-0 rounded-full border border-[var(--border-hairline-strong)]" />
+                          </motion.button>
+                        ))}
+                      </motion.div>
+                    )}
 
-                      {waterChosen && (
-                        <p className="text-center text-xs font-medium text-[var(--accent-mint-text)]">
-                          Meta definida: {waterGoalMl} ml por dia
-                        </p>
-                      )}
-                    </motion.div>
-                  )}
-                </AnimatePresence>
+                    {/* Opal / Cal AI Circular Numeric Bubbles: Workout Days */}
+                    {goal !== null && weeklyWorkoutDays === null && (
+                      <motion.div
+                        key="stage-days"
+                        initial={
+                          prefersReducedMotion
+                            ? { opacity: 0 }
+                            : { opacity: 0, y: 12, scale: 0.98 }
+                        }
+                        animate={{ opacity: 1, y: 0, scale: 1 }}
+                        exit={
+                          prefersReducedMotion
+                            ? { opacity: 0 }
+                            : { opacity: 0, y: -10, scale: 0.98 }
+                        }
+                        transition={
+                          prefersReducedMotion
+                            ? { duration: 0.12 }
+                            : CASCADE_SPRING
+                        }
+                        className="flex w-full flex-wrap items-center justify-center gap-3 py-4"
+                      >
+                        {WORKOUT_DAYS_CHOICES.map((days, idx) => (
+                          <motion.button
+                            key={days}
+                            type="button"
+                            initial={
+                              prefersReducedMotion
+                                ? false
+                                : { opacity: 0, y: 8, scale: 0.92 }
+                            }
+                            animate={{ opacity: 1, y: 0, scale: 1 }}
+                            transition={
+                              prefersReducedMotion
+                                ? { duration: 0 }
+                                : {
+                                    ...CASCADE_SPRING,
+                                    delay: idx * 0.03,
+                                  }
+                            }
+                            onClick={() => {
+                              triggerHaptic("light");
+                              setWeeklyWorkoutDays(days);
+                            }}
+                            className="font-lcd pressable-touch flex h-[68px] w-[68px] cursor-pointer items-center justify-center rounded-full border border-[var(--border-hairline-strong)] bg-[var(--surface-3)] text-[22px] font-semibold text-[var(--text-primary)] transition-colors hover:border-[var(--accent-mint-border)]"
+                          >
+                            {days}
+                          </motion.button>
+                        ))}
+                      </motion.div>
+                    )}
+
+                    {/* Circular Numeric Bubbles: Daily Water + Optional Kcal */}
+                    {goal !== null && weeklyWorkoutDays !== null && (
+                      <motion.div
+                        key="stage-water"
+                        initial={
+                          prefersReducedMotion
+                            ? { opacity: 0 }
+                            : { opacity: 0, y: 12, scale: 0.98 }
+                        }
+                        animate={{ opacity: 1, y: 0, scale: 1 }}
+                        exit={
+                          prefersReducedMotion
+                            ? { opacity: 0 }
+                            : { opacity: 0, y: -10, scale: 0.98 }
+                        }
+                        transition={
+                          prefersReducedMotion
+                            ? { duration: 0.12 }
+                            : CASCADE_SPRING
+                        }
+                        className="w-full space-y-6"
+                      >
+                        <div className="flex flex-wrap items-center justify-center gap-3 py-2">
+                          {WATER_CHOICES_ML.map((ml, idx) => {
+                            const selected = waterGoalMl === ml;
+                            return (
+                              <motion.button
+                                key={ml}
+                                type="button"
+                                initial={
+                                  prefersReducedMotion
+                                    ? false
+                                    : { opacity: 0, y: 8, scale: 0.92 }
+                                }
+                                animate={{ opacity: 1, y: 0, scale: 1 }}
+                                transition={
+                                  prefersReducedMotion
+                                    ? { duration: 0 }
+                                    : {
+                                        ...CASCADE_SPRING,
+                                        delay: idx * 0.03,
+                                      }
+                                }
+                                onClick={() => {
+                                  triggerHaptic("confirm");
+                                  setWaterGoalMl(ml);
+                                  setWaterChosen(true);
+                                }}
+                                className={`font-lcd pressable-touch flex h-[68px] w-[68px] cursor-pointer flex-col items-center justify-center rounded-full border text-[15px] font-semibold transition-colors ${
+                                  selected
+                                    ? "border-[var(--accent-mint-border)] bg-[var(--accent-mint-soft)] text-[var(--accent-mint-text)]"
+                                    : "border-[var(--border-hairline-strong)] bg-[var(--surface-3)] text-[var(--text-primary)]"
+                                }`}
+                              >
+                                <span>{(ml / 1000).toFixed(1)}L</span>
+                              </motion.button>
+                            );
+                          })}
+                        </div>
+
+                        <GroupedSection
+                          title="Calorias (Opcional)"
+                          footer="Se sua dieta for qualitativa (sem contar calorias), deixe em branco."
+                        >
+                          <label className="flex min-h-[52px] items-center gap-3 px-4 py-2">
+                            <AppIcon
+                              name="flame"
+                              size={18}
+                              className="text-[var(--text-secondary)]"
+                            />
+                            <input
+                              type="number"
+                              min={500}
+                              max={10000}
+                              inputMode="numeric"
+                              value={kcalTargetInput}
+                              onChange={(e) => setKcalTargetInput(e.target.value)}
+                              placeholder="Meta diária de kcal (opcional)"
+                              className="font-lcd w-full bg-transparent text-[16px] text-[var(--text-primary)] placeholder:font-sans placeholder:text-[var(--text-muted)] focus:outline-none focus-visible:outline-none"
+                            />
+                          </label>
+                        </GroupedSection>
+
+                        {waterChosen && (
+                          <p className="text-center text-xs font-medium text-[var(--accent-mint-text)]">
+                            Meta definida: {waterGoalMl} ml por dia
+                          </p>
+                        )}
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+                </div>
               </div>
             )}
 
             {step === 3 && (
-              <div className="space-y-5">
-                <div className="flex items-center gap-3.5">
+              <div className="space-y-4">
+                <div className="flex items-center gap-3">
                   <ApolloMascot
                     state={metricsTouched ? "laugh_wave" : "blink"}
-                    size={64}
+                    size={56}
                     priority
                   />
                   <div>
-                    <h1 className="text-[24px] font-bold tracking-[-0.03em] text-[var(--text-primary)]">
+                    <h1 className="text-[22px] font-bold tracking-[-0.03em] text-[var(--text-primary)]">
                       Altura e peso
                     </h1>
-                    <p className="mt-1 text-[14px] text-[var(--text-secondary)]">
+                    <p className="mt-0.5 text-[13px] text-[var(--text-secondary)]">
                       Puxe a bolinha para trás e solte — ou deslize as barras.
                     </p>
                   </div>
                 </div>
 
-                <div className="space-y-4">
-                  <div className="opal-ambient-card overflow-visible p-4">
-                    <p className="mb-1 text-[12px] font-semibold uppercase tracking-[0.06em] text-[var(--text-secondary)]">
-                      Altura
-                    </p>
+                <div className="space-y-3">
+                  <div className="opal-ambient-card overflow-visible p-3.5">
+                    <div className="mb-1 flex items-center justify-between gap-2">
+                      <p className="text-[12px] font-semibold uppercase tracking-[0.06em] text-[var(--text-secondary)]">
+                        Altura
+                      </p>
+                      <span className="font-lcd text-[11px] font-medium text-[var(--text-muted)]">
+                        145–185 cm
+                      </span>
+                    </div>
                     <SlingSlider
                       label="Altura"
                       unit="cm"
-                      min={140}
-                      max={215}
+                      min={145}
+                      max={185}
                       defaultValue={heightCm}
                       hint={false}
                       onChange={handleHeightChange}
                     />
                   </div>
 
-                  <div className="opal-ambient-card overflow-visible p-4">
-                    <p className="mb-1 text-[12px] font-semibold uppercase tracking-[0.06em] text-[var(--text-secondary)]">
-                      Peso
-                    </p>
+                  <div className="opal-ambient-card overflow-visible p-3.5">
+                    <div className="mb-1 flex items-center justify-between gap-2">
+                      <p className="text-[12px] font-semibold uppercase tracking-[0.06em] text-[var(--text-secondary)]">
+                        Peso
+                      </p>
+                      <span className="font-lcd text-[11px] font-medium text-[var(--text-muted)]">
+                        45–110 kg
+                      </span>
+                    </div>
                     <SlingSlider
                       label="Peso"
                       unit="kg"
-                      min={40}
-                      max={150}
+                      min={45}
+                      max={110}
                       defaultValue={weightKg}
                       hint
                       hintText="Arraste as barras para ajustar ou puxe a bolinha vermelha e solte."

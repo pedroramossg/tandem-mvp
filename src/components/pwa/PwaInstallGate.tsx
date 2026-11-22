@@ -209,28 +209,28 @@ export function PwaInstallGate({ inviteCode, children }: PwaInstallGateProps) {
 
   return (
     <div
-      className="relative flex min-h-dvh w-full flex-col justify-between overflow-x-hidden bg-[var(--bg-canvas)] px-5 pt-[max(1.25rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))]"
+      className="fixed inset-0 z-50 flex h-dvh w-full flex-col justify-between overflow-hidden bg-[var(--bg-canvas)] px-5 pt-[max(14px,env(safe-area-inset-top))] pb-[max(14px,env(safe-area-inset-bottom))]"
       style={{ backgroundImage: "var(--halo-ambient)" }}
     >
-      <div className="mx-auto flex w-full max-w-md flex-1 flex-col justify-between gap-4">
+      <div className="mx-auto flex min-h-0 w-full max-w-md flex-1 flex-col justify-between gap-2">
         {/* Top Mascot + Progress Header */}
-        <header className="flex flex-col items-center gap-2 pt-2 text-center">
-          <div className="inline-flex items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-2)] px-3.5 py-1.5 shadow-sm">
-            <span className="text-xs font-semibold tracking-wide text-[var(--text-secondary)]">
+        <header className="flex shrink-0 flex-col items-center gap-1.5 text-center">
+          <div className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-2)] px-3 py-1 shadow-sm">
+            <span className="text-[11px] font-semibold tracking-wide text-[var(--text-secondary)]">
               Passo {step + 1} de {TOTAL_STEPS}
             </span>
           </div>
 
           <ApolloMascot
             state="laugh_wave"
-            size={104}
+            size={80}
             moodGlow="mint"
             priority
           />
 
           {/* Step progress bars */}
           <div
-            className="flex w-40 items-center gap-1.5"
+            className="flex w-36 items-center gap-1.5"
             aria-label={`Progresso: passo ${step + 1} de ${TOTAL_STEPS}`}
           >
             {Array.from({ length: TOTAL_STEPS }).map((_, idx) => {
@@ -242,7 +242,7 @@ export function PwaInstallGate({ inviteCode, children }: PwaInstallGateProps) {
                   type="button"
                   onClick={() => goToStep(idx)}
                   aria-label={`Ir para o passo ${idx + 1}`}
-                  className="inline-flex min-h-[44px] flex-1 items-center justify-center"
+                  className="-my-1.5 inline-flex min-h-[44px] flex-1 items-center justify-center"
                 >
                   <span
                     className={`h-1.5 w-full rounded-full transition-all duration-300 ${
@@ -261,22 +261,22 @@ export function PwaInstallGate({ inviteCode, children }: PwaInstallGateProps) {
 
         {/* Invite Code Pill Banner (when opened via ?code=XXXX) */}
         {trimmedInvite && (
-          <div className="rounded-3xl border border-[var(--accent-mint-border)] bg-[var(--accent-mint-soft)] p-3.5">
-            <div className="flex flex-col gap-2.5">
+          <div className="shrink-0 rounded-2xl border border-[var(--accent-mint-border)] bg-[var(--accent-mint-soft)] px-3.5 py-2.5">
+            <div className="flex flex-col gap-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-[var(--accent-mint-text)]">
                   Convite do seu par detectado:
                 </span>
-                <span className="font-lcd rounded-xl bg-[var(--surface-1)] px-2.5 py-1 text-sm font-bold tracking-wider text-[var(--text-primary)] border border-[var(--border-hairline)]">
+                <span className="font-lcd rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-1)] px-2.5 py-0.5 text-xs font-bold tracking-wider text-[var(--text-primary)]">
                   {trimmedInvite}
                 </span>
               </div>
               <button
                 type="button"
                 onClick={handleCopyInvite}
-                className="pressable-touch inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-2xl bg-[var(--surface-1)] px-4 text-xs font-semibold text-[var(--text-primary)] border border-[var(--border-hairline)]"
+                className="pressable-touch inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-1)] px-3 text-xs font-semibold text-[var(--text-primary)]"
               >
-                <AppIcon name={copiedInvite ? "check" : "copy"} size={16} />
+                <AppIcon name={copiedInvite ? "check" : "copy"} size={15} />
                 <span>
                   {copiedInvite
                     ? "Código copiado! Cole ao abrir o app"
@@ -288,8 +288,8 @@ export function PwaInstallGate({ inviteCode, children }: PwaInstallGateProps) {
         )}
 
         {/* Swipeable 3-Step Onboarding Card */}
-        <main className="relative flex flex-1 flex-col justify-center overflow-hidden">
-          <AnimatePresence mode="wait" custom={direction} initial={false}>
+        <main className="relative flex min-h-0 flex-1 flex-col justify-center overflow-hidden">
+          <AnimatePresence mode="popLayout" custom={direction} initial={false}>
             <motion.section
               key={step}
               custom={direction}
@@ -300,33 +300,33 @@ export function PwaInstallGate({ inviteCode, children }: PwaInstallGateProps) {
               initial={
                 prefersReducedMotion
                   ? false
-                  : { opacity: 0, x: direction > 0 ? 36 : -36, scale: 0.98 }
+                  : { opacity: 0, x: direction > 0 ? 32 : -32, scale: 0.98 }
               }
               animate={{ opacity: 1, x: 0, scale: 1 }}
               exit={
                 prefersReducedMotion
                   ? undefined
-                  : { opacity: 0, x: direction > 0 ? -36 : 36, scale: 0.98 }
+                  : { opacity: 0, x: direction > 0 ? -32 : 32, scale: 0.98 }
               }
               transition={
                 prefersReducedMotion
                   ? { duration: 0 }
-                  : { duration: 0.24, ease: [0.22, 1, 0.36, 1] }
+                  : { type: "spring", stiffness: 360, damping: 32 }
               }
-              className="ambient-rule-card flex flex-col gap-4 p-6 shadow-sm"
+              className="ambient-rule-card flex w-full flex-col gap-3 p-5 shadow-sm"
             >
               {step === 0 && (
                 <>
-                  <div className="inline-flex h-11 w-11 items-center justify-center rounded-2xl bg-[var(--accent-mint-soft)] text-[var(--accent-mint-text)]">
-                    <AppIcon name="bell" filled size={22} />
+                  <div className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--accent-mint-soft)] text-[var(--accent-mint-text)]">
+                    <AppIcon name="bell" filled size={18} />
                   </div>
-                  <div className="space-y-2">
-                    <h1 className="text-2xl font-bold tracking-tight text-[var(--text-primary)]">
+                  <div className="space-y-1.5">
+                    <h1 className="text-xl font-bold leading-tight tracking-tight text-[var(--text-primary)]">
                       {isIOS || !isMobile
                         ? "Instale o Tandem no seu iPhone"
                         : "Instale o Tandem no seu celular"}
                     </h1>
-                    <p className="text-sm leading-relaxed text-[var(--text-secondary)]">
+                    <p className="text-[13px] leading-snug text-[var(--text-secondary)]">
                       Para que as notificações de refeições, streak em risco e
                       cutucadas do seu par cheguem certinho{" "}
                       {isIOS || !isMobile ? "no iPhone" : "no seu aparelho"}, o
@@ -338,21 +338,21 @@ export function PwaInstallGate({ inviteCode, children }: PwaInstallGateProps) {
                     </p>
                   </div>
 
-                  <div className="grid grid-cols-3 gap-2 pt-1">
-                    <div className="flex flex-col items-center gap-1.5 rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-3)] p-3 text-center">
-                      <AppIcon name="utensils" size={18} />
+                  <div className="grid grid-cols-3 gap-2 pt-0.5">
+                    <div className="flex flex-col items-center gap-1 rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-3)] p-2.5 text-center">
+                      <AppIcon name="utensils" size={16} />
                       <span className="text-[11px] font-medium text-[var(--text-secondary)]">
                         Refeições
                       </span>
                     </div>
-                    <div className="flex flex-col items-center gap-1.5 rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-3)] p-3 text-center">
-                      <AppIcon name="flame" filled size={18} />
+                    <div className="flex flex-col items-center gap-1 rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-3)] p-2.5 text-center">
+                      <AppIcon name="flame" filled size={16} />
                       <span className="text-[11px] font-medium text-[var(--text-secondary)]">
                         Streak 1v1
                       </span>
                     </div>
-                    <div className="flex flex-col items-center gap-1.5 rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-3)] p-3 text-center">
-                      <AppIcon name="heart" filled size={18} />
+                    <div className="flex flex-col items-center gap-1 rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-3)] p-2.5 text-center">
+                      <AppIcon name="heart" filled size={16} />
                       <span className="text-[11px] font-medium text-[var(--text-secondary)]">
                         Cutucadas
                       </span>
@@ -365,14 +365,14 @@ export function PwaInstallGate({ inviteCode, children }: PwaInstallGateProps) {
                 <>
                   {deferredPrompt ? (
                     <>
-                      <div className="inline-flex h-11 w-11 items-center justify-center rounded-2xl bg-[var(--accent-mint-soft)] text-[var(--accent-mint-text)]">
-                        <AppIcon name="bolt" filled size={22} />
+                      <div className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--accent-mint-soft)] text-[var(--accent-mint-text)]">
+                        <AppIcon name="bolt" filled size={18} />
                       </div>
-                      <div className="space-y-2">
-                        <h2 className="text-2xl font-bold tracking-tight text-[var(--text-primary)]">
+                      <div className="space-y-1.5">
+                        <h2 className="text-xl font-bold leading-tight tracking-tight text-[var(--text-primary)]">
                           Instalação rápida em 1 toque
                         </h2>
-                        <p className="text-sm leading-relaxed text-[var(--text-secondary)]">
+                        <p className="text-[13px] leading-snug text-[var(--text-secondary)]">
                           Seu navegador já está pronto para instalar o Tandem
                           diretamente na Tela de Início com notificações ativas.
                         </p>
@@ -381,9 +381,9 @@ export function PwaInstallGate({ inviteCode, children }: PwaInstallGateProps) {
                         type="button"
                         onClick={handleNativeInstall}
                         disabled={isPromptingInstall}
-                        className="pressable-touch inline-flex min-h-[52px] w-full items-center justify-center gap-2 rounded-2xl bg-[var(--accent-solid-bg)] px-5 text-base font-semibold text-[var(--accent-solid-fg)] disabled:opacity-50"
+                        className="pressable-touch inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl bg-[var(--accent-solid-bg)] px-5 text-sm font-semibold text-[var(--accent-solid-fg)] disabled:opacity-50"
                       >
-                        <AppIcon name="plus" size={20} />
+                        <AppIcon name="plus" size={18} />
                         <span>
                           {isPromptingInstall
                             ? "Abrindo instalação..."
@@ -393,11 +393,11 @@ export function PwaInstallGate({ inviteCode, children }: PwaInstallGateProps) {
                     </>
                   ) : (
                     <>
-                      <div className="space-y-2">
-                        <h2 className="text-2xl font-bold tracking-tight text-[var(--text-primary)]">
+                      <div className="space-y-1.5">
+                        <h2 className="text-xl font-bold leading-tight tracking-tight text-[var(--text-primary)]">
                           1. Toque no botão Compartilhar na barra do Safari
                         </h2>
-                        <p className="text-sm leading-relaxed text-[var(--text-secondary)]">
+                        <p className="text-[13px] leading-snug text-[var(--text-secondary)]">
                           Olhe para a barra inferior do Safari e toque no ícone
                           de quadrado com seta para cima.
                         </p>
@@ -406,17 +406,17 @@ export function PwaInstallGate({ inviteCode, children }: PwaInstallGateProps) {
                       {/* Interactive Apple Safari bottom bar mockup */}
                       <div
                         aria-hidden="true"
-                        className="mt-1 rounded-3xl border border-[var(--border-hairline-strong)] bg-[var(--surface-3)] p-3"
+                        className="rounded-2xl border border-[var(--border-hairline-strong)] bg-[var(--surface-3)] p-2.5"
                       >
-                        <div className="mb-2.5 flex items-center justify-center rounded-xl bg-[var(--surface-1)] px-3 py-1.5 text-[11px] font-medium text-[var(--text-muted)] border border-[var(--border-hairline)]">
+                        <div className="mb-2 flex items-center justify-center rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-1)] px-3 py-1 text-[11px] font-medium text-[var(--text-muted)]">
                           tandem.app
                         </div>
-                        <div className="relative flex items-center justify-between px-2 pt-1">
-                          <span className="inline-flex h-10 w-10 items-center justify-center text-[var(--text-muted)]">
-                            <AppIcon name="chevronLeft" size={20} />
+                        <div className="relative flex items-center justify-between px-2 pt-0.5">
+                          <span className="inline-flex h-9 w-9 items-center justify-center text-[var(--text-muted)]">
+                            <AppIcon name="chevronLeft" size={18} />
                           </span>
-                          <span className="inline-flex h-10 w-10 items-center justify-center text-[var(--text-muted)]">
-                            <AppIcon name="chevronRight" size={20} />
+                          <span className="inline-flex h-9 w-9 items-center justify-center text-[var(--text-muted)]">
+                            <AppIcon name="chevronRight" size={18} />
                           </span>
 
                           {/* Highlighted Share Button */}
@@ -425,33 +425,33 @@ export function PwaInstallGate({ inviteCode, children }: PwaInstallGateProps) {
                               animate={
                                 prefersReducedMotion
                                   ? undefined
-                                  : { y: [0, -5, 0] }
+                                  : { y: [0, -4, 0] }
                               }
                               transition={{
                                 duration: 1.4,
                                 repeat: Infinity,
                                 ease: "easeInOut",
                               }}
-                              className="mb-1 rounded-full bg-[var(--accent-mint)] px-2.5 py-0.5 text-[10px] font-bold text-[var(--accent-solid-fg)] shadow-sm"
+                              className="mb-1 rounded-full bg-[var(--accent-mint)] px-2 py-0.5 text-[10px] font-bold text-[var(--accent-solid-fg)] shadow-sm"
                             >
                               Compartilhar
                             </motion.div>
                             <div
-                              className="inline-flex h-11 w-11 items-center justify-center rounded-2xl border-2 border-[var(--accent-mint)] bg-[var(--accent-mint-soft)] text-[var(--accent-mint-text)]"
+                              className="inline-flex h-10 w-10 items-center justify-center rounded-xl border-2 border-[var(--accent-mint)] bg-[var(--accent-mint-soft)] text-[var(--accent-mint-text)]"
                               style={{
                                 boxShadow:
-                                  "0 0 0 6px rgba(14, 159, 135, 0.16)",
+                                  "0 0 0 5px rgba(14, 159, 135, 0.16)",
                               }}
                             >
-                              <AppIcon name="share" size={22} />
+                              <AppIcon name="share" size={20} />
                             </div>
                           </div>
 
-                          <span className="inline-flex h-10 w-10 items-center justify-center text-[var(--text-muted)]">
-                            <AppIcon name="heart" size={18} />
+                          <span className="inline-flex h-9 w-9 items-center justify-center text-[var(--text-muted)]">
+                            <AppIcon name="heart" size={16} />
                           </span>
-                          <span className="inline-flex h-10 w-10 items-center justify-center text-[var(--text-muted)]">
-                            <AppIcon name="copy" size={18} />
+                          <span className="inline-flex h-9 w-9 items-center justify-center text-[var(--text-muted)]">
+                            <AppIcon name="copy" size={16} />
                           </span>
                         </div>
                       </div>
@@ -462,11 +462,11 @@ export function PwaInstallGate({ inviteCode, children }: PwaInstallGateProps) {
 
               {step === 2 && (
                 <>
-                  <div className="space-y-2">
-                    <h2 className="text-2xl font-bold tracking-tight text-[var(--text-primary)]">
+                  <div className="space-y-1.5">
+                    <h2 className="text-xl font-bold leading-tight tracking-tight text-[var(--text-primary)]">
                       Adicionar à Tela de Início e abrir por lá
                     </h2>
-                    <p className="text-sm leading-relaxed text-[var(--text-secondary)]">
+                    <p className="text-[13px] leading-snug text-[var(--text-secondary)]">
                       2. Toque no novo ícone do Tandem na Tela de Início para
                       abrir em modo app — lá suas notificações funcionam e você
                       entra com seu par.
@@ -476,26 +476,26 @@ export function PwaInstallGate({ inviteCode, children }: PwaInstallGateProps) {
                   {/* iOS Action Sheet Mockup */}
                   <div
                     aria-hidden="true"
-                    className="rounded-3xl border border-[var(--border-hairline-strong)] bg-[var(--surface-3)] p-3"
+                    className="rounded-2xl border border-[var(--border-hairline-strong)] bg-[var(--surface-3)] p-2.5"
                   >
-                    <div className="flex flex-col gap-2">
-                      <div className="flex items-center justify-between rounded-2xl bg-[var(--surface-1)] px-4 py-2.5 text-xs text-[var(--text-muted)] opacity-60">
+                    <div className="flex flex-col gap-1.5">
+                      <div className="flex items-center justify-between rounded-xl bg-[var(--surface-1)] px-3.5 py-2 text-xs text-[var(--text-muted)] opacity-60">
                         <span>Copiar link</span>
-                        <AppIcon name="copy" size={16} />
+                        <AppIcon name="copy" size={14} />
                       </div>
 
-                      <div className="flex items-center justify-between rounded-2xl border-2 border-[var(--accent-mint)] bg-[var(--surface-1)] px-4 py-3 shadow-sm">
-                        <span className="text-sm font-semibold text-[var(--text-primary)]">
+                      <div className="flex items-center justify-between rounded-xl border-2 border-[var(--accent-mint)] bg-[var(--surface-1)] px-3.5 py-2.5 shadow-sm">
+                        <span className="text-xs font-semibold text-[var(--text-primary)]">
                           Adicionar à Tela de Início
                         </span>
-                        <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--accent-mint-soft)] text-[var(--accent-mint-text)]">
-                          <AppIcon name="plus" size={18} />
+                        <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--accent-mint-soft)] text-[var(--accent-mint-text)]">
+                          <AppIcon name="plus" size={16} />
                         </span>
                       </div>
 
-                      <div className="flex items-center justify-between rounded-2xl bg-[var(--surface-1)] px-4 py-2.5 text-xs text-[var(--text-muted)] opacity-60">
+                      <div className="flex items-center justify-between rounded-xl bg-[var(--surface-1)] px-3.5 py-2 text-xs text-[var(--text-muted)] opacity-60">
                         <span>Adicionar aos Favoritos</span>
-                        <AppIcon name="heart" size={16} />
+                        <AppIcon name="heart" size={14} />
                       </div>
                     </div>
                   </div>
@@ -506,13 +506,13 @@ export function PwaInstallGate({ inviteCode, children }: PwaInstallGateProps) {
         </main>
 
         {/* Bottom Navigation Pills & Bypass */}
-        <footer className="flex flex-col gap-2 pt-1">
+        <footer className="flex shrink-0 flex-col gap-1.5">
           <div className="flex items-center gap-3">
             {step > 0 && (
               <button
                 type="button"
                 onClick={() => goToStep(step - 1)}
-                className="pressable-touch inline-flex min-h-[48px] flex-1 items-center justify-center gap-1.5 rounded-2xl border border-[var(--border-hairline-strong)] bg-[var(--surface-2)] px-4 text-sm font-semibold text-[var(--text-primary)]"
+                className="pressable-touch inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-2xl border border-[var(--border-hairline-strong)] bg-[var(--surface-2)] px-4 text-sm font-semibold text-[var(--text-primary)]"
               >
                 <AppIcon name="chevronLeft" size={18} />
                 <span>Voltar</span>
@@ -523,7 +523,7 @@ export function PwaInstallGate({ inviteCode, children }: PwaInstallGateProps) {
               <button
                 type="button"
                 onClick={() => goToStep(step + 1)}
-                className="pressable-touch inline-flex min-h-[48px] flex-[2] items-center justify-center gap-1.5 rounded-2xl bg-[var(--accent-solid-bg)] px-5 text-sm font-semibold text-[var(--accent-solid-fg)]"
+                className="pressable-touch inline-flex min-h-[44px] flex-[2] items-center justify-center gap-1.5 rounded-2xl bg-[var(--accent-solid-bg)] px-5 text-sm font-semibold text-[var(--accent-solid-fg)]"
               >
                 <span>Próximo</span>
                 <AppIcon name="chevronRight" size={18} />
