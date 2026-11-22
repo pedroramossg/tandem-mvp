@@ -68,7 +68,7 @@ export function StickyHeader({
             ? { duration: 0.01 }
             : { duration: 0.22, ease: "easeOut" }
         }
-        className="glass-surface pointer-events-none absolute inset-0 -z-10"
+        className="pointer-events-none absolute inset-0 -z-10 border-b border-[var(--border-hairline)] bg-[var(--surface-glass-strong)] backdrop-blur-2xl backdrop-saturate-150"
       />
       <motion.div
         aria-hidden="true"

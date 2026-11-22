@@ -5,11 +5,19 @@ import { redactSensitive } from "@/lib/security/logger";
 import {
   UUID_PATTERN,
   canAccessUpload,
+  parseAvatarUploadId,
   parseUploadId,
 } from "@/lib/security/magic-bytes";
 
 export const REACTION_TYPES = ["flame", "clap", "heart", "flex"] as const;
 export type ReactionType = (typeof REACTION_TYPES)[number];
+
+export const REACTION_LABELS: Record<ReactionType, string> = {
+  flame: "Fogo",
+  clap: "Palmas",
+  heart: "Amei",
+  flex: "Força",
+};
 
 export const FEED_POST_TYPES = ["meal", "workout", "streak", "chat"] as const;
 export type FeedPostType = (typeof FEED_POST_TYPES)[number];
@@ -21,7 +29,7 @@ export const FEED_CACHE_TTL_SECONDS = 30;
 
 const BASE64URL_RE = /^[A-Za-z0-9_-]{8,512}$/;
 const SAFE_UPLOAD_MEDIA_RE =
-  /^\/api\/uploads\/[0-9a-f-]{36}_[0-9a-f-]{36}\.webp$/i;
+  /^\/api\/uploads\/(?:avatar_)?[0-9a-f-]{36}_[0-9a-f-]{36}\.webp$/i;
 const ISO_TIMESTAMP_PRECISION_RE =
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3,6})?(?:Z|[+-]\d{2}:\d{2})$/;
 
@@ -49,6 +57,16 @@ export interface FeedReactionSummary {
   reactedByMe: boolean;
 }
 
+export interface FeedCommentItem {
+  id: string;
+  postId: string;
+  authorId: string;
+  authorName: string;
+  authorAvatarUrl: string | null;
+  body: string;
+  createdAt: string;
+}
+
 export interface CachedFeedReactionBucket {
   reaction: ReactionType;
   userIds: string[];
@@ -67,6 +85,7 @@ export interface CachedFeedPostItem {
   metadata: Record<string, unknown>;
   createdAt: string;
   reactionUsers: CachedFeedReactionBucket[];
+  comments?: FeedCommentItem[];
 }
 
 export interface FeedPostItem {
@@ -82,6 +101,7 @@ export interface FeedPostItem {
   metadata: Record<string, unknown>;
   createdAt: string;
   reactions: FeedReactionSummary[];
+  comments?: FeedCommentItem[];
 }
 
 /**
@@ -156,7 +176,8 @@ export function assertSameCouple(
 }
 
 /**
- * Allows only local authenticated upload proxy WebP paths, stripping any external/tracker/XSS URLs.
+ * Allows only local authenticated upload proxy WebP paths (couple media or user avatars),
+ * stripping any external/tracker/XSS URLs.
  */
 export function sanitizeMediaUrl(
   url: string | null | undefined
@@ -168,7 +189,8 @@ export function sanitizeMediaUrl(
   if (!trimmed || !SAFE_UPLOAD_MEDIA_RE.test(trimmed)) {
     return null;
   }
-  const parsed = parseUploadId(trimmed.slice("/api/uploads/".length));
+  const rawId = trimmed.slice("/api/uploads/".length);
+  const parsed = parseUploadId(rawId) ?? parseAvatarUploadId(rawId);
   if (!parsed) {
     return null;
   }
@@ -248,6 +270,76 @@ export async function safeEnqueueFeedPostPush(params: {
 }
 
 /**
+ * Best-effort enqueueing of a partner `"feed_comment"` push notification without failing mutations.
+ */
+export async function safeEnqueueCommentPush(params: {
+  partnerId: string | null | undefined;
+  coupleId: string;
+  postId: string;
+  authorId: string;
+  authorName: string;
+  commentPreview: string;
+}): Promise<void> {
+  if (!params.partnerId) return;
+  try {
+    await enqueuePushNotification({
+      type: "feed_comment",
+      userId: params.partnerId,
+      coupleId: params.coupleId,
+      postId: params.postId,
+      authorId: params.authorId,
+      authorName: params.authorName,
+      commentPreview: params.commentPreview,
+    });
+  } catch (pushErr) {
+    console.warn(
+      JSON.stringify(
+        redactSensitive({
+          type: "feed_comment_push_enqueue_error",
+          postId: params.postId,
+          error: pushErr,
+        })
+      )
+    );
+  }
+}
+
+/**
+ * Best-effort enqueueing of a partner `"feed_reaction"` push notification without failing mutations.
+ */
+export async function safeEnqueueReactionPush(params: {
+  partnerId: string | null | undefined;
+  coupleId: string;
+  postId: string;
+  actorId: string;
+  actorName: string;
+  reactionLabel: string;
+}): Promise<void> {
+  if (!params.partnerId) return;
+  try {
+    await enqueuePushNotification({
+      type: "feed_reaction",
+      userId: params.partnerId,
+      coupleId: params.coupleId,
+      postId: params.postId,
+      actorId: params.actorId,
+      actorName: params.actorName,
+      reactionLabel: params.reactionLabel,
+    });
+  } catch (pushErr) {
+    console.warn(
+      JSON.stringify(
+        redactSensitive({
+          type: "feed_reaction_push_enqueue_error",
+          postId: params.postId,
+          error: pushErr,
+        })
+      )
+    );
+  }
+}
+
+/**
  * Groups raw reaction rows into ordered `CachedFeedReactionBucket[]` entries.
  */
 export function groupReactionBuckets(
@@ -314,5 +406,9 @@ export function toViewerFeedPost(
     metadata: cached.metadata,
     createdAt: cached.createdAt,
     reactions: toViewerReactions(cached.reactionUsers, viewerUserId),
+    comments: (cached.comments ?? []).map((c) => ({
+      ...c,
+      authorAvatarUrl: sanitizeMediaUrl(c.authorAvatarUrl),
+    })),
   };
 }
