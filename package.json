@@ -6,9 +6,11 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
+    "start:prod": "tsx src/lib/db/migrate.ts && next start",
     "test": "vitest run",
     "worker": "tsx src/worker/index.ts",
     "migrate": "tsx src/lib/db/migrate.ts",
+    "vapid:gen": "web-push generate-vapid-keys",
     "optimize:apollo": "node scripts/optimize-apollo.mjs",
     "typecheck": "tsc --noEmit"
   },
