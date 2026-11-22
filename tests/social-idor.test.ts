@@ -72,6 +72,7 @@ import {
 } from "../src/worker/index";
 import { GET as feedGet } from "../src/app/api/social/feed/route";
 import { POST as postsPost } from "../src/app/api/social/posts/route";
+import { DELETE as postDelete } from "../src/app/api/social/posts/[id]/route";
 import { POST as commentsPost } from "../src/app/api/social/comments/route";
 import { POST as reactionsPost } from "../src/app/api/social/reactions/route";
 import {
@@ -1569,5 +1570,134 @@ describe("Social Feed Security, IDOR, Push & Worker", () => {
       reason: "partner_events_disabled",
     });
     expect(mockWebPushSendNotification).not.toHaveBeenCalled();
+  });
+
+  it("enforces ownership/IDOR on DELETE /api/social/posts/[id] and deletes feed_posts without altering logs or streaks", async () => {
+    // 1. Invalid UUID -> 400 without DELETE
+    mockActiveSession();
+    const invalidIdRes = await postDelete(
+      new NextRequest("http://localhost:3000/api/social/posts/not-a-uuid", {
+        method: "DELETE",
+        headers: {
+          origin: "http://localhost:3000",
+          cookie: makeAuthCookie(),
+        },
+      }),
+      { params: Promise.resolve({ id: "not-a-uuid" }) }
+    );
+    expect(invalidIdRes.status).toBe(400);
+    expect(
+      mockQuery.mock.calls.some(
+        (call) =>
+          typeof call[0] === "string" && call[0].includes("DELETE FROM feed_posts")
+      )
+    ).toBe(false);
+
+    // 2. Cross-couple post -> 403 without DELETE FROM feed_posts
+    vi.clearAllMocks();
+    mockActiveSession();
+    mockQuery.mockResolvedValueOnce({
+      rows: [
+        {
+          id: POST_1_ID,
+          couple_id: COUPLE_B_ID,
+          author_id: USER_A_ID,
+        },
+      ],
+    });
+    const crossCoupleRes = await postDelete(
+      new NextRequest(`http://localhost:3000/api/social/posts/${POST_1_ID}`, {
+        method: "DELETE",
+        headers: {
+          origin: "http://localhost:3000",
+          cookie: makeAuthCookie(),
+        },
+      }),
+      { params: Promise.resolve({ id: POST_1_ID }) }
+    );
+    expect(crossCoupleRes.status).toBe(403);
+    expect(
+      mockQuery.mock.calls.some(
+        (call) =>
+          typeof call[0] === "string" && call[0].includes("DELETE FROM feed_posts")
+      )
+    ).toBe(false);
+
+    // 3. Partner's post in same couple -> 403 without DELETE FROM feed_posts
+    vi.clearAllMocks();
+    mockActiveSession();
+    mockQuery.mockResolvedValueOnce({
+      rows: [
+        {
+          id: POST_2_ID,
+          couple_id: COUPLE_A_ID,
+          author_id: USER_B_ID,
+        },
+      ],
+    });
+    const partnerPostRes = await postDelete(
+      new NextRequest(`http://localhost:3000/api/social/posts/${POST_2_ID}`, {
+        method: "DELETE",
+        headers: {
+          origin: "http://localhost:3000",
+          cookie: makeAuthCookie(),
+        },
+      }),
+      { params: Promise.resolve({ id: POST_2_ID }) }
+    );
+    expect(partnerPostRes.status).toBe(403);
+    expect(
+      mockQuery.mock.calls.some(
+        (call) =>
+          typeof call[0] === "string" && call[0].includes("DELETE FROM feed_posts")
+      )
+    ).toBe(false);
+
+    // 4. Own post -> 200, executes DELETE FROM feed_posts, invalidates feed cache, zero log/streak mutations
+    vi.clearAllMocks();
+    mockActiveSession();
+    mockQuery
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            id: POST_1_ID,
+            couple_id: COUPLE_A_ID,
+            author_id: USER_A_ID,
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        rows: [{ id: POST_1_ID }],
+      });
+
+    const ownPostRes = await postDelete(
+      new NextRequest(`http://localhost:3000/api/social/posts/${POST_1_ID}`, {
+        method: "DELETE",
+        headers: {
+          origin: "http://localhost:3000",
+          cookie: makeAuthCookie(),
+        },
+      }),
+      { params: Promise.resolve({ id: POST_1_ID }) }
+    );
+    expect(ownPostRes.status).toBe(200);
+    expect(ownPostRes.headers.get("cache-control")).toBe("private, no-store");
+    expect(await ownPostRes.json()).toEqual({ deleted: true, id: POST_1_ID });
+
+    const sqlStatements = mockQuery.mock.calls
+      .map((call) => (typeof call[0] === "string" ? call[0] : ""))
+      .filter(Boolean);
+
+    expect(
+      sqlStatements.some((sql) => sql.includes("DELETE FROM feed_posts"))
+    ).toBe(true);
+    expect(mockDelCacheKeys).toHaveBeenCalledWith(`feed:${COUPLE_A_ID}:p1`);
+
+    const mutationStatements = sqlStatements.filter((sql) =>
+      /\b(INSERT|UPDATE|DELETE)\b/i.test(sql)
+    );
+    for (const sql of mutationStatements) {
+      expect(sql).not.toMatch(/\b(meal_logs|workout_sessions|user_streaks|couples)\b/i);
+    }
   });
 });

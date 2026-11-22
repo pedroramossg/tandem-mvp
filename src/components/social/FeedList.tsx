@@ -89,6 +89,7 @@ export interface FeedListProps {
   onLoadMore: () => void;
   onToggleReaction: (postId: string, reaction: ReactionType) => void;
   onAddComment: (postId: string, body: string) => Promise<boolean>;
+  onDeletePost?: (postId: string) => Promise<boolean>;
 }
 
 export function FeedList({
@@ -99,6 +100,7 @@ export function FeedList({
   onLoadMore,
   onToggleReaction,
   onAddComment,
+  onDeletePost,
 }: FeedListProps) {
   const prefersReducedMotion = Boolean(useReducedMotion());
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -110,6 +112,23 @@ export function FeedList({
   const [submittingComments, setSubmittingComments] = useState<
     Record<string, boolean>
   >({});
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingPostId, setDeletingPostId] = useState<string | null>(null);
+  const deleteConfirmRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!confirmDeleteId) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      if (
+        deleteConfirmRef.current &&
+        !deleteConfirmRef.current.contains(event.target as Node)
+      ) {
+        setConfirmDeleteId(null);
+      }
+    };
+    document.addEventListener("pointerdown", handlePointerDown);
+    return () => document.removeEventListener("pointerdown", handlePointerDown);
+  }, [confirmDeleteId]);
 
   useEffect(() => {
     const syncMargin = () => {
@@ -175,6 +194,19 @@ export function FeedList({
       }
     } finally {
       setSubmittingComments((prev) => ({ ...prev, [postId]: false }));
+    }
+  };
+
+  const handleConfirmDelete = async (postId: string) => {
+    if (!onDeletePost || deletingPostId) return;
+    setDeletingPostId(postId);
+    try {
+      const ok = await onDeletePost(postId);
+      if (ok) {
+        setConfirmDeleteId(null);
+      }
+    } finally {
+      setDeletingPostId(null);
     }
   };
 
@@ -265,10 +297,61 @@ export function FeedList({
                     </div>
                   </div>
 
-                  <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--surface-3)] px-2.5 py-1 text-[11px] font-semibold text-[var(--text-secondary)]">
-                    <AppIcon name={typeMeta.icon} size={12} />
-                    <span>{typeMeta.label}</span>
-                  </span>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--surface-3)] px-2.5 py-1 text-[11px] font-semibold text-[var(--text-secondary)]">
+                      <AppIcon name={typeMeta.icon} size={12} />
+                      <span>{typeMeta.label}</span>
+                    </span>
+
+                    {isMine &&
+                      onDeletePost &&
+                      (confirmDeleteId === post.id ? (
+                        <div
+                          ref={deleteConfirmRef}
+                          className="flex items-center gap-1"
+                        >
+                          <motion.button
+                            type="button"
+                            disabled={deletingPostId === post.id}
+                            aria-label="Confirmar apagar publicação"
+                            whileTap={
+                              prefersReducedMotion ? undefined : { scale: 0.94 }
+                            }
+                            onClick={() => void handleConfirmDelete(post.id)}
+                            className="inline-flex min-h-[44px] cursor-pointer items-center gap-1 rounded-full border border-[var(--status-danger-border)] bg-[var(--status-danger-soft)] px-3 text-[12px] font-semibold text-[var(--status-danger)] disabled:opacity-60"
+                          >
+                            <AppIcon name="trash" size={13} />
+                            <span>
+                              {deletingPostId === post.id ? "..." : "Apagar?"}
+                            </span>
+                          </motion.button>
+                          <button
+                            type="button"
+                            disabled={deletingPostId === post.id}
+                            aria-label="Cancelar exclusão"
+                            onClick={() => {
+                              triggerHaptic("light");
+                              setConfirmDeleteId(null);
+                            }}
+                            className="inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--surface-3)] text-[var(--text-secondary)]"
+                          >
+                            <AppIcon name="close" size={14} />
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          aria-label="Apagar publicação"
+                          onClick={() => {
+                            triggerHaptic("light");
+                            setConfirmDeleteId(post.id);
+                          }}
+                          className="inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-full text-[var(--text-muted)] transition-colors hover:bg-[var(--surface-3)] hover:text-[var(--status-danger)]"
+                        >
+                          <AppIcon name="trash" size={15} />
+                        </button>
+                      ))}
+                  </div>
                 </div>
 
                 {post.caption && (

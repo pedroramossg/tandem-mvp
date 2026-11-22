@@ -503,6 +503,44 @@ export default function TandemPage() {
     }
   };
 
+  const handleDeletePost = async (postId: string): Promise<boolean> => {
+    setErrorBanner(null);
+    triggerHaptic("light");
+    showApolloThinking("Removendo publicação...");
+
+    try {
+      const res = await fetch(`/api/social/posts/${postId}`, {
+        method: "DELETE",
+      });
+
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+      };
+
+      if (!res.ok) {
+        triggerHaptic("error");
+        const msg = data.error || "Não foi possível apagar a publicação.";
+        setErrorBanner(msg);
+        showApolloError(msg);
+        return false;
+      }
+
+      setItems((curr) => curr.filter((post) => post.id !== postId));
+      triggerHaptic("confirm");
+      showApolloSuccess(
+        "Publicação removida! Seu streak continua intacto.",
+        "laugh_wave"
+      );
+      return true;
+    } catch {
+      triggerHaptic("error");
+      const msg = "Erro de rede ao apagar publicação.";
+      setErrorBanner(msg);
+      showApolloError(msg);
+      return false;
+    }
+  };
+
   const handleNudge = async () => {
     if (nudgeBusy) return;
     setErrorBanner(null);
@@ -1034,14 +1072,14 @@ export default function TandemPage() {
             {isPairedCouple && (
               <section
                 aria-label="Status do casal"
-                className="flex items-center justify-between gap-2 rounded-[24px] border border-[var(--border-hairline)] bg-[var(--surface-2)] px-3.5 py-3"
+                className="flex items-center justify-between gap-2.5 rounded-[24px] border border-[var(--border-hairline)] bg-[var(--surface-2)] px-3 py-2.5"
               >
-                <div className="flex min-w-0 items-center gap-3 overflow-x-auto py-0.5">
+                <div className="flex min-w-0 items-center gap-3 overflow-x-auto px-2 py-2.5">
                   <div className="flex shrink-0 flex-col items-center gap-1">
                     <UserAvatar
                       src={me?.user?.avatarUrl}
                       name={me?.user?.displayName}
-                      size={52}
+                      size={50}
                       ring="mint"
                     />
                     <span className="max-w-[64px] truncate text-[11px] font-semibold text-[var(--text-primary)]">
@@ -1056,7 +1094,7 @@ export default function TandemPage() {
                     <UserAvatar
                       src={partner?.avatarUrl}
                       name={partner?.displayName}
-                      size={52}
+                      size={50}
                       ring="violet"
                     />
                     <span className="max-w-[64px] truncate text-[11px] font-semibold text-[var(--text-primary)]">
@@ -1068,8 +1106,8 @@ export default function TandemPage() {
                   </div>
 
                   <div className="flex shrink-0 flex-col items-center gap-1">
-                    <span className="inline-flex h-[52px] w-[52px] items-center justify-center rounded-full bg-[var(--surface-3)]">
-                      <ApolloMascot state="fire" size={52} decorative />
+                    <span className="inline-flex h-[50px] w-[50px] items-center justify-center rounded-full bg-[var(--surface-3)]">
+                      <ApolloMascot state="fire" size={50} decorative />
                     </span>
                     <span className="text-[11px] font-semibold text-[var(--text-primary)]">
                       Apollo
@@ -1084,7 +1122,7 @@ export default function TandemPage() {
                   type="button"
                   disabled={nudgeBusy}
                   onClick={() => void handleNudge()}
-                  className="pressable-touch flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--accent-mint-border)] bg-[var(--accent-mint-soft)] px-3.5 text-[13px] font-semibold text-[var(--accent-mint-text)] disabled:opacity-60"
+                  className="pressable-touch flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--accent-mint-border)] bg-[var(--accent-mint-soft)] px-3 text-[13px] font-semibold text-[var(--accent-mint-text)] disabled:opacity-60"
                 >
                   <AppIcon name="bell" size={15} />
                   <span>Cutucar</span>
@@ -1228,6 +1266,7 @@ export default function TandemPage() {
                   void handleToggleReaction(postId, reaction)
                 }
                 onAddComment={handleAddComment}
+                onDeletePost={handleDeletePost}
               />
             )}
           </>
