@@ -1,3 +1,4 @@
+import { computeOptionMacros } from "@/lib/diet/macro-analyzer";
 import {
   parsedDietPlanSchema,
   parsedWorkoutRoutineSchema,
@@ -452,8 +453,32 @@ export function parseDietDeterministic(rawText: string): ParsedDietPlan {
           },
         ];
 
+  const boundedSlots = finalSlots.slice(0, 12);
+  for (const slot of boundedSlots) {
+    for (const option of slot.options) {
+      if (option.estCalories === null) {
+        const computed = computeOptionMacros(option);
+        if (computed && computed.calories > 0) {
+          option.estCalories = Math.min(
+            10_000,
+            Math.max(0, Math.round(computed.calories))
+          );
+          option.estProteinG =
+            option.estProteinG ??
+            Math.min(1_000, Math.max(0, Math.round(computed.proteinG)));
+          option.estCarbsG =
+            option.estCarbsG ??
+            Math.min(1_000, Math.max(0, Math.round(computed.carbsG)));
+          option.estFatG =
+            option.estFatG ??
+            Math.min(1_000, Math.max(0, Math.round(computed.fatG)));
+        }
+      }
+    }
+  }
+
   return parsedDietPlanSchema.parse({
-    slots: finalSlots.slice(0, 12),
+    slots: boundedSlots,
     dailyWaterGoalMl: extractWaterGoalMl(normalizedRaw),
     dailyKcalTarget: extractDailyKcalTarget(normalizedRaw),
     weeklyFreeMealsLimit: extractWeeklyFreeMealsLimit(normalizedRaw),

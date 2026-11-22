@@ -154,105 +154,168 @@ export function resolveNextMealSlot(
   };
 }
 
+const VISUAL_CATALOG: Record<string, Omit<RecipeVisualSpec, "slug">> = {
+  "pao-ovo": {
+    webp: "/recipes/pao-ovo.webp",
+    avif: "/recipes/pao-ovo.avif",
+    categoryLabel: "Café & Ovos",
+    prepMinutes: 8,
+  },
+  "rap10-carne": {
+    webp: "/recipes/rap10-carne.webp",
+    avif: "/recipes/rap10-carne.avif",
+    categoryLabel: "Wrap Salgado",
+    prepMinutes: 10,
+  },
+  "crepioca-doce": {
+    webp: "/recipes/crepioca-doce.webp",
+    avif: "/recipes/crepioca-doce.avif",
+    categoryLabel: "Crepioca",
+    prepMinutes: 8,
+  },
+  "cafe-manha": {
+    webp: "/recipes/cafe-manha.webp",
+    avif: "/recipes/cafe-manha.avif",
+    categoryLabel: "Café da Manhã",
+    prepMinutes: 10,
+  },
+  "lanche-iogurte": {
+    webp: "/recipes/lanche-iogurte.webp",
+    avif: "/recipes/lanche-iogurte.avif",
+    categoryLabel: "Bowl Leve",
+    prepMinutes: 4,
+  },
+  "yopro-maca": {
+    webp: "/recipes/yopro-maca.webp",
+    avif: "/recipes/yopro-maca.avif",
+    categoryLabel: "Lanche Proteico",
+    prepMinutes: 2,
+  },
+  "shake-whey": {
+    webp: "/recipes/shake-whey.webp",
+    avif: "/recipes/shake-whey.avif",
+    categoryLabel: "Shake Proteico",
+    prepMinutes: 3,
+  },
+  "frango-arroz": {
+    webp: "/recipes/frango-arroz.webp",
+    avif: "/recipes/frango-arroz.avif",
+    categoryLabel: "Prato Fit",
+    prepMinutes: 18,
+  },
+  "prato-ru": {
+    webp: "/recipes/prato-ru.webp",
+    avif: "/recipes/prato-ru.avif",
+    categoryLabel: "Prato Completo",
+    prepMinutes: 15,
+  },
+  "sanduiche-doce": {
+    webp: "/recipes/sanduiche-doce.webp",
+    avif: "/recipes/sanduiche-doce.avif",
+    categoryLabel: "Sanduíche",
+    prepMinutes: 6,
+  },
+  "wrap-frango": {
+    webp: "/recipes/wrap-frango.webp",
+    avif: "/recipes/wrap-frango.avif",
+    categoryLabel: "Wrap de Frango",
+    prepMinutes: 10,
+  },
+  "carne-legumes": {
+    webp: "/recipes/carne-legumes.webp",
+    avif: "/recipes/carne-legumes.avif",
+    categoryLabel: "Jantar Proteico",
+    prepMinutes: 18,
+  },
+  "pure-patinho": {
+    webp: "/recipes/pure-patinho.webp",
+    avif: "/recipes/pure-patinho.avif",
+    categoryLabel: "Carne & Purê",
+    prepMinutes: 16,
+  },
+  "refeicao-livre": {
+    webp: "/recipes/refeicao-livre.webp",
+    avif: "/recipes/refeicao-livre.avif",
+    categoryLabel: "Refeição Livre",
+    prepMinutes: 15,
+  },
+};
+
+function visual(slug: keyof typeof VISUAL_CATALOG): RecipeVisualSpec {
+  return { slug, ...VISUAL_CATALOG[slug] };
+}
+
 /**
- * Matches a meal option to one of the bundled local WebP/AVIF culinary photos in `public/recipes/`.
+ * Matches a meal option to one of 14 distinct local WebP/AVIF culinary photos in `public/recipes/`.
+ * Prioritizes recipe title + specific dish ingredients BEFORE slot names so e.g. "Rap10 com carne"
+ * in "Café da Manhã" never gets misclassified as eggs & toast.
  */
 export function resolveRecipeVisual(
   slotName: string,
   option: Pick<MealOptionItem, "title" | "items">
 ): RecipeVisualSpec {
-  const haystack = `${slotName} ${option.title} ${option.items.join(" ")}`.toLowerCase();
+  const titleFold = option.title.toLowerCase();
+  const itemsFold = option.items.join(" ").toLowerCase();
+  const recipeText = `${titleFold} ${itemsFold}`;
+  const slotFold = slotName.toLowerCase();
 
+  // 1. Specific dish signatures (title + ingredients, ignoring generic "café preto/com leite" drink side)
+  if (titleFold.includes("crepioca") || recipeText.includes("tapioca")) {
+    return visual("crepioca-doce");
+  }
   if (
-    haystack.includes("whey") ||
-    haystack.includes("shake") ||
-    haystack.includes("vitamina") ||
-    haystack.includes("smoothie")
+    titleFold.includes("rap10") ||
+    titleFold.includes("wrap salgado") ||
+    recipeText.includes("rap10")
   ) {
-    return {
-      slug: "shake-whey",
-      webp: "/recipes/shake-whey.webp",
-      avif: "/recipes/shake-whey.avif",
-      categoryLabel: "Shake Proteico",
-      prepMinutes: 3,
-    };
+    if (recipeText.includes("frango") && !recipeText.includes("patinho") && !recipeText.includes("carne")) {
+      return visual("wrap-frango");
+    }
+    return visual("rap10-carne");
+  }
+  if (titleFold.includes("sanduíche") || titleFold.includes("sanduiche") || recipeText.includes("goiabada")) {
+    return visual("sanduiche-doce");
+  }
+  if (
+    titleFold.includes("pão com ovo") ||
+    titleFold.includes("pao com ovo") ||
+    (recipeText.includes("ovo") && (recipeText.includes("pão") || recipeText.includes("pao")))
+  ) {
+    return visual("pao-ovo");
+  }
+  if (titleFold.includes("purê") || titleFold.includes("pure") || recipeText.includes("purê") || recipeText.includes("pure de batata")) {
+    return visual("pure-patinho");
+  }
+  if (titleFold.includes("macarrão") || titleFold.includes("macarrao") || recipeText.includes("macarrão") || recipeText.includes("macarrao")) {
+    return visual("carne-legumes");
+  }
+  if (titleFold.includes("ru") || recipeText.includes("bandeij") || recipeText.includes("colheres de servir")) {
+    return visual("prato-ru");
+  }
+  if (recipeText.includes("yopro") || recipeText.includes("leite fermentado") || recipeText.includes("castanha")) {
+    return visual("yopro-maca");
+  }
+  if (recipeText.includes("whey") || recipeText.includes("hydroprotein") || recipeText.includes("shake") || recipeText.includes("smoothie")) {
+    return visual("shake-whey");
+  }
+  if (recipeText.includes("iogurte") || recipeText.includes("morango") || recipeText.includes("uva") || recipeText.includes("granola")) {
+    return visual("lanche-iogurte");
+  }
+  if (titleFold.includes("cookie") || titleFold.includes("livre") || recipeText.includes("hambúrguer") || recipeText.includes("pizza")) {
+    return visual("refeicao-livre");
+  }
+  if (recipeText.includes("frango")) {
+    return recipeText.includes("arroz") || recipeText.includes("feijão") || recipeText.includes("feijao")
+      ? visual("frango-arroz")
+      : visual("wrap-frango");
+  }
+  if (recipeText.includes("patinho") || recipeText.includes("carne") || recipeText.includes("bife") || recipeText.includes("salmão")) {
+    return visual("carne-legumes");
+  }
+  if (recipeText.includes("ovo") || recipeText.includes("omelete") || slotFold.includes("café")) {
+    return visual("cafe-manha");
   }
 
-  if (
-    haystack.includes("ovo") ||
-    haystack.includes("omelete") ||
-    haystack.includes("pão") ||
-    haystack.includes("pao") ||
-    haystack.includes("tapioca") ||
-    haystack.includes("cuscuz") ||
-    haystack.includes("café") ||
-    haystack.includes("cafe")
-  ) {
-    return {
-      slug: "cafe-manha",
-      webp: "/recipes/cafe-manha.webp",
-      avif: "/recipes/cafe-manha.avif",
-      categoryLabel: "Café & Ovos",
-      prepMinutes: 10,
-    };
-  }
-
-  if (
-    haystack.includes("iogurte") ||
-    haystack.includes("yogurt") ||
-    haystack.includes("fruta") ||
-    haystack.includes("banana") ||
-    haystack.includes("aveia") ||
-    haystack.includes("granola")
-  ) {
-    return {
-      slug: "lanche-iogurte",
-      webp: "/recipes/lanche-iogurte.webp",
-      avif: "/recipes/lanche-iogurte.avif",
-      categoryLabel: "Bowl & Lanche",
-      prepMinutes: 5,
-    };
-  }
-
-  if (
-    haystack.includes("patinho") ||
-    haystack.includes("carne") ||
-    haystack.includes("bife") ||
-    haystack.includes("salmão") ||
-    haystack.includes("salmao") ||
-    haystack.includes("peixe") ||
-    haystack.includes("alcatra")
-  ) {
-    return {
-      slug: "carne-legumes",
-      webp: "/recipes/carne-legumes.webp",
-      avif: "/recipes/carne-legumes.avif",
-      categoryLabel: "Prato Principal",
-      prepMinutes: 18,
-    };
-  }
-
-  if (
-    haystack.includes("livre") ||
-    haystack.includes("hambúrguer") ||
-    haystack.includes("hamburguer") ||
-    haystack.includes("pizza")
-  ) {
-    return {
-      slug: "refeicao-livre",
-      webp: "/recipes/refeicao-livre.webp",
-      avif: "/recipes/refeicao-livre.avif",
-      categoryLabel: "Refeição Livre",
-      prepMinutes: 15,
-    };
-  }
-
-  return {
-    slug: "frango-arroz",
-    webp: "/recipes/frango-arroz.webp",
-    avif: "/recipes/frango-arroz.avif",
-    categoryLabel: "Refeição Completa",
-    prepMinutes: 15,
-  };
+  return visual("frango-arroz");
 }
 

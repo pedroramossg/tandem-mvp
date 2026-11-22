@@ -14,6 +14,10 @@ import { StickyHeader } from "@/components/ui/StickyHeader";
 import { uploadCouplePhoto } from "@/lib/client/upload-photo";
 import { safeRandomUuid } from "@/lib/client-uuid";
 import {
+  computeOptionMacros,
+  estimateIngredientMacros,
+} from "@/lib/diet/macro-analyzer";
+import {
   getLocalHourDecimal,
   resolveNextMealSlot,
   resolveRecipeVisual,
@@ -739,6 +743,7 @@ export default function DietaPage() {
                         const alreadySelected = slotLogs.some(
                           (l) => l.optionId === opt.id
                         );
+                        const optMacros = computeOptionMacros(opt);
 
                         return (
                           <div
@@ -754,9 +759,9 @@ export default function DietaPage() {
                                 <span className="text-[15px] font-semibold text-[var(--text-primary)]">
                                   {opt.title}
                                 </span>
-                                {opt.estCalories !== null && opt.estCalories > 0 && (
+                                {optMacros && optMacros.calories > 0 && (
                                   <span className="font-lcd rounded-full bg-[var(--surface-3)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
-                                    {opt.estCalories} kcal
+                                    ~{optMacros.calories} kcal · {optMacros.proteinG}g P
                                   </span>
                                 )}
                                 {alreadySelected && (
@@ -860,61 +865,83 @@ export default function DietaPage() {
                 )}
               </div>
 
-              <div className="grid grid-cols-4 divide-x divide-[var(--border-hairline)] overflow-hidden rounded-[20px] border border-[var(--border-hairline)] bg-[var(--surface-2)]">
-                {[
-                  {
-                    label: "Calorias",
-                    unit: "kcal",
-                    value: activeOption.estCalories,
-                  },
-                  {
-                    label: "Proteína",
-                    unit: "g",
-                    value: activeOption.estProteinG,
-                  },
-                  {
-                    label: "Carbo",
-                    unit: "g",
-                    value: activeOption.estCarbsG,
-                  },
-                  {
-                    label: "Gordura",
-                    unit: "g",
-                    value: activeOption.estFatG,
-                  },
-                ].map((metric) => (
-                  <div
-                    key={metric.label}
-                    className="flex flex-col items-center justify-center px-2 py-3 text-center"
-                  >
-                    <span className="text-[10px] font-semibold uppercase tracking-[0.04em] text-[var(--text-secondary)]">
-                      {metric.label}
-                    </span>
-                    <span className="font-lcd mt-1 text-[16px] font-bold tabular-nums text-[var(--text-primary)]">
-                      {metric.value !== null ? metric.value : "—"}
-                    </span>
-                    <span className="font-lcd text-[10px] tabular-nums text-[var(--text-muted)]">
-                      {metric.unit}
-                    </span>
+              {(() => {
+                const activeMacros = computeOptionMacros(activeOption);
+                return (
+                  <div className="space-y-1.5">
+                    <div className="grid grid-cols-4 divide-x divide-[var(--border-hairline)] overflow-hidden rounded-[20px] border border-[var(--border-hairline)] bg-[var(--surface-2)]">
+                      {[
+                        {
+                          label: "Calorias",
+                          unit: "kcal",
+                          value: activeMacros?.calories ?? null,
+                        },
+                        {
+                          label: "Proteína",
+                          unit: "g",
+                          value: activeMacros?.proteinG ?? null,
+                        },
+                        {
+                          label: "Carbo",
+                          unit: "g",
+                          value: activeMacros?.carbsG ?? null,
+                        },
+                        {
+                          label: "Gordura",
+                          unit: "g",
+                          value: activeMacros?.fatG ?? null,
+                        },
+                      ].map((metric) => (
+                        <div
+                          key={metric.label}
+                          className="flex flex-col items-center justify-center px-2 py-3 text-center"
+                        >
+                          <span className="text-[10px] font-semibold uppercase tracking-[0.04em] text-[var(--text-secondary)]">
+                            {metric.label}
+                          </span>
+                          <span className="font-lcd mt-1 text-[16px] font-bold tabular-nums text-[var(--text-primary)]">
+                            {metric.value !== null ? metric.value : "—"}
+                          </span>
+                          <span className="font-lcd text-[10px] tabular-nums text-[var(--text-muted)]">
+                            {metric.unit}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                    {activeMacros?.fromIngredients && (
+                      <p className="px-1 text-[11px] text-[var(--text-muted)]">
+                        Macros calculados automaticamente pelos ingredientes desta receita.
+                      </p>
+                    )}
                   </div>
-                ))}
-              </div>
+                );
+              })()}
 
               <GroupedSection title="Ingredientes & Porções">
                 {activeOption.items.length > 0 ? (
-                  activeOption.items.map((item, idx) => (
-                    <GroupedRow
-                      key={`${activeOption.id}-item-${idx}`}
-                      leading={
-                        <AppIcon
-                          name="check"
-                          size={16}
-                          className="text-[var(--accent-mint-text)]"
-                        />
-                      }
-                      title={item}
-                    />
-                  ))
+                  activeOption.items.map((item, idx) => {
+                    const est = estimateIngredientMacros(item);
+                    return (
+                      <GroupedRow
+                        key={`${activeOption.id}-item-${idx}`}
+                        leading={
+                          <AppIcon
+                            name="check"
+                            size={16}
+                            className="text-[var(--accent-mint-text)]"
+                          />
+                        }
+                        title={item}
+                        trailing={
+                          est ? (
+                            <span className="font-lcd shrink-0 text-[11px] text-[var(--text-muted)]">
+                              {est.calories} kcal · {est.proteinG}g P
+                            </span>
+                          ) : undefined
+                        }
+                      />
+                    );
+                  })
                 ) : (
                   <GroupedRow title="Sem itens detalhados neste plano." />
                 )}
