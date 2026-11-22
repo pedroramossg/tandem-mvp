@@ -1,5 +1,5 @@
-const SHELL_CACHE = "tandem-shell-v2";
-const SHELL_URLS = ["/manifest.webmanifest", "/apple-touch-icon.png", "/icon-512.png"];
+const SHELL_CACHE = "tandem-shell-v3";
+const SHELL_URLS = ["/manifest.webmanifest", "/apple-touch-icon.png", "/icon-192.png", "/icon-512.png"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -47,6 +47,7 @@ self.addEventListener("fetch", (event) => {
     url.pathname.startsWith("/apollo/") ||
     url.pathname === "/manifest.webmanifest" ||
     url.pathname === "/apple-touch-icon.png" ||
+    url.pathname === "/icon-192.png" ||
     url.pathname === "/icon-512.png"
   ) {
     event.respondWith(
