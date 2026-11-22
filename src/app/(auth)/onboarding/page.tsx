@@ -4,7 +4,9 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import { ApolloMascot } from "@/components/apollo/ApolloMascot";
+import SlingSlider from "@/components/pinui/SlingSlider";
 import { AppIcon, IconSwap, type AppIconName } from "@/components/ui/AppIcon";
+import { AvatarCropSheet } from "@/components/ui/AvatarCropSheet";
 import { GroupedRow, GroupedSection } from "@/components/ui/GroupedSection";
 import { SkeletonCard } from "@/components/ui/Skeleton";
 import { UserAvatar } from "@/components/ui/UserAvatar";
@@ -31,7 +33,7 @@ import {
   waitForServiceWorkerReady,
 } from "./onboarding-helpers";
 
-type OnboardingStep = 1 | 2 | 3 | 4 | 5;
+type OnboardingStep = 1 | 2 | 3 | 4 | 5 | 6;
 type GoalId = "hypertrophy" | "cut" | "consistency";
 
 interface MeProfileResponse {
@@ -158,6 +160,7 @@ export default function OnboardingPage() {
   const [navDir, setNavDir] = useState<1 | -1>(1);
   const [displayName, setDisplayName] = useState("");
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
+  const [pendingAvatarFile, setPendingAvatarFile] = useState<File | null>(null);
   const [avatarUploading, setAvatarUploading] = useState(false);
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
   const [feedbackInfo, setFeedbackInfo] = useState<string | null>(null);
@@ -181,7 +184,12 @@ export default function OnboardingPage() {
   const [waterChosen, setWaterChosen] = useState(false);
   const [kcalTargetInput, setKcalTargetInput] = useState("");
 
-  // Step 3: Diet SSE parsing & editable preview
+  // Step 3: Interactive body metrics (SlingSlider)
+  const [heightCm, setHeightCm] = useState<number>(172);
+  const [weightKg, setWeightKg] = useState<number>(72);
+  const [metricsTouched, setMetricsTouched] = useState(false);
+
+  // Step 4: Diet SSE parsing & editable preview
   const [dietText, setDietText] = useState("");
   const [dietStreaming, setDietStreaming] = useState(false);
   const [dietStreamBuffer, setDietStreamBuffer] = useState("");
@@ -191,7 +199,7 @@ export default function OnboardingPage() {
   const [parsedDiet, setParsedDiet] = useState<ParsedDietPlan | null>(null);
   const dietAbortRef = useRef<AbortController | null>(null);
 
-  // Step 4: Workout SSE parsing & editable preview
+  // Step 5: Workout SSE parsing & editable preview
   const [workoutText, setWorkoutText] = useState("");
   const [workoutStreaming, setWorkoutStreaming] = useState(false);
   const [workoutStreamBuffer, setWorkoutStreamBuffer] = useState("");
@@ -202,7 +210,7 @@ export default function OnboardingPage() {
     useState<ParsedWorkoutRoutine | null>(null);
   const workoutAbortRef = useRef<AbortController | null>(null);
 
-  // Step 5: Push + Commit
+  // Step 6: Push + Commit
   const [pushBusy, setPushBusy] = useState(false);
   const [pushStatus, setPushStatus] = useState<
     "idle" | "subscribed" | "skipped" | "unavailable"
@@ -212,6 +220,34 @@ export default function OnboardingPage() {
 
   useEffect(() => {
     let active = true;
+
+    try {
+      const savedMetrics = window.localStorage.getItem("tandem_body_metrics");
+      if (savedMetrics) {
+        const parsed = JSON.parse(savedMetrics) as {
+          heightCm?: unknown;
+          weightKg?: unknown;
+        };
+        if (
+          typeof parsed.heightCm === "number" &&
+          Number.isFinite(parsed.heightCm) &&
+          parsed.heightCm >= 140 &&
+          parsed.heightCm <= 215
+        ) {
+          setHeightCm(Math.round(parsed.heightCm));
+        }
+        if (
+          typeof parsed.weightKg === "number" &&
+          Number.isFinite(parsed.weightKg) &&
+          parsed.weightKg >= 40 &&
+          parsed.weightKg <= 150
+        ) {
+          setWeightKg(Math.round(parsed.weightKg));
+        }
+      }
+    } catch {
+      // Ignore malformed or blocked localStorage
+    }
 
     async function loadMe() {
       try {
@@ -245,6 +281,24 @@ export default function OnboardingPage() {
         if (data.couple?.paired) {
           setIsPaired(true);
           setPartnerName(data.couple.partner?.displayName ?? "seu par");
+          try {
+            window.localStorage.removeItem("tandem_pending_pair_code");
+          } catch {
+            // Ignore storage errors
+          }
+        } else if (!data.coupleId) {
+          try {
+            const pending = window.localStorage
+              .getItem("tandem_pending_pair_code")
+              ?.trim()
+              .toUpperCase();
+            if (pending && pending.length >= 6) {
+              setJoinCodeInput(pending);
+              setPairMode("join");
+            }
+          } catch {
+            // Ignore storage errors
+          }
         }
       } catch {
         // Non-fatal: allow continuing if offline check fails transiently
@@ -272,10 +326,40 @@ export default function OnboardingPage() {
     setStep(nextStep);
   };
 
-  const handleAvatarFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+  const saveBodyMetrics = (nextHeight: number, nextWeight: number) => {
+    try {
+      window.localStorage.setItem(
+        "tandem_body_metrics",
+        JSON.stringify({ heightCm: nextHeight, weightKg: nextWeight })
+      );
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
+  const handleHeightChange = (nextHeight: number) => {
+    setHeightCm(nextHeight);
+    setMetricsTouched(true);
+    saveBodyMetrics(nextHeight, weightKg);
+  };
+
+  const handleWeightChange = (nextWeight: number) => {
+    setWeightKg(nextWeight);
+    setMetricsTouched(true);
+    saveBodyMetrics(heightCm, nextWeight);
+  };
+
+  const handleAvatarFileSelect = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file || avatarUploading) return;
+    clearBanners();
+    triggerHaptic("light");
+    setPendingAvatarFile(file);
+  };
+
+  const handleCroppedAvatarUpload = async (file: File) => {
+    if (avatarUploading) return;
 
     clearBanners();
     setAvatarUploading(true);
@@ -404,6 +488,11 @@ export default function OnboardingPage() {
 
       setCoupleId(data.coupleId ?? null);
       setIsPaired(Boolean(data.paired));
+      try {
+        window.localStorage.removeItem("tandem_pending_pair_code");
+      } catch {
+        // Ignore storage errors
+      }
       triggerHaptic("confirm");
       setFeedbackInfo("Casal conectado! O duelo 1v1 já está pronto.");
     } catch {
@@ -670,7 +759,7 @@ export default function OnboardingPage() {
 
     if (!validatedDiet && !validatedWorkout) {
       const errMsg =
-        "Analise ao menos sua dieta (etapa 3) ou seu treino (etapa 4) para continuar.";
+        "Analise ao menos sua dieta (etapa 4) ou seu treino (etapa 5) para continuar.";
       triggerHaptic("error");
       setFeedbackError(errMsg);
       showApolloError(errMsg);
@@ -733,14 +822,14 @@ export default function OnboardingPage() {
 
   const goToNextStep = () => {
     clearBanners();
-    if (step === 3 && !parsedDiet) {
+    if (step === 4 && !parsedDiet) {
       triggerHaptic("error");
       setFeedbackError(
         "Clique em 'Analisar dieta com IA' antes de avançar (ou pule esta etapa se quiser enviar só o treino)."
       );
       return;
     }
-    if (step === 4 && !parsedWorkout && !parsedDiet) {
+    if (step === 5 && !parsedWorkout && !parsedDiet) {
       triggerHaptic("error");
       setFeedbackError(
         "Analise seu treino ou volte para analisar a dieta — ao menos um plano é necessário."
@@ -748,7 +837,7 @@ export default function OnboardingPage() {
       return;
     }
     triggerHaptic("light");
-    if (step < 5) {
+    if (step < 6) {
       navigateToStep((step + 1) as OnboardingStep);
     }
   };
@@ -780,14 +869,14 @@ export default function OnboardingPage() {
           <div
             className="h-full rounded-full transition-all duration-300 ease-[var(--ease-out)]"
             style={{
-              width: `${(step / 5) * 100}%`,
+              width: `${(step / 6) * 100}%`,
               backgroundImage: "var(--grad-progress)",
             }}
           />
         </div>
 
         <span className="font-lcd min-w-[44px] text-right text-xs font-semibold text-[var(--text-secondary)]">
-          {step}/5
+          {step}/6
         </span>
       </header>
 
@@ -871,7 +960,7 @@ export default function OnboardingPage() {
                         type="file"
                         accept="image/jpeg,image/png,image/webp,image/avif"
                         disabled={avatarUploading}
-                        onChange={handleAvatarFileChange}
+                        onChange={handleAvatarFileSelect}
                         className="sr-only focus-visible:outline-none"
                       />
                     </label>
@@ -1318,6 +1407,59 @@ export default function OnboardingPage() {
               <div className="space-y-5">
                 <div className="flex items-center gap-3.5">
                   <ApolloMascot
+                    state={metricsTouched ? "laugh_wave" : "blink"}
+                    size={64}
+                    priority
+                  />
+                  <div>
+                    <h1 className="text-[24px] font-bold tracking-[-0.03em] text-[var(--text-primary)]">
+                      Altura e peso
+                    </h1>
+                    <p className="mt-1 text-[14px] text-[var(--text-secondary)]">
+                      Puxe a bolinha para trás e solte — ou deslize as barras.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="space-y-4">
+                  <div className="opal-ambient-card overflow-visible p-4">
+                    <p className="mb-1 text-[12px] font-semibold uppercase tracking-[0.06em] text-[var(--text-secondary)]">
+                      Altura
+                    </p>
+                    <SlingSlider
+                      label="Altura"
+                      unit="cm"
+                      min={140}
+                      max={215}
+                      defaultValue={heightCm}
+                      hint={false}
+                      onChange={handleHeightChange}
+                    />
+                  </div>
+
+                  <div className="opal-ambient-card overflow-visible p-4">
+                    <p className="mb-1 text-[12px] font-semibold uppercase tracking-[0.06em] text-[var(--text-secondary)]">
+                      Peso
+                    </p>
+                    <SlingSlider
+                      label="Peso"
+                      unit="kg"
+                      min={40}
+                      max={150}
+                      defaultValue={weightKg}
+                      hint
+                      hintText="Arraste as barras para ajustar ou puxe a bolinha vermelha e solte."
+                      onChange={handleWeightChange}
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {step === 4 && (
+              <div className="space-y-5">
+                <div className="flex items-center gap-3.5">
+                  <ApolloMascot
                     state={
                       dietStreaming
                         ? "blink"
@@ -1669,7 +1811,7 @@ export default function OnboardingPage() {
               </div>
             )}
 
-            {step === 4 && (
+            {step === 5 && (
               <div className="space-y-5">
                 <div className="flex items-center gap-3.5">
                   <ApolloMascot
@@ -1995,7 +2137,7 @@ export default function OnboardingPage() {
               </div>
             )}
 
-            {step === 5 && (
+            {step === 6 && (
               <div className="space-y-6">
                 <div className="flex flex-col items-center text-center">
                   <ApolloMascot state="fire" size={136} priority />
@@ -2092,6 +2234,15 @@ export default function OnboardingPage() {
                       </span>
                     }
                   />
+                  <GroupedRow
+                    leading={<AppIcon name="user" size={18} />}
+                    title="Medidas"
+                    trailing={
+                      <span className="font-lcd text-xs font-semibold">
+                        {heightCm} cm · {weightKg} kg
+                      </span>
+                    }
+                  />
                 </GroupedSection>
               </div>
             )}
@@ -2101,7 +2252,7 @@ export default function OnboardingPage() {
 
       {/* Bottom-lit Primary Action Pill */}
       <footer className="sticky bottom-0 z-20 bg-gradient-to-t from-[var(--bg-canvas)] via-[var(--bg-canvas)]/90 to-transparent pt-3">
-        {step < 5 ? (
+        {step < 6 ? (
           <div className="space-y-2">
             <button
               type="button"
@@ -2115,13 +2266,13 @@ export default function OnboardingPage() {
               <AppIcon name="chevronRight" size={18} />
             </button>
 
-            {step === 3 && !parsedDiet && (
+            {step === 4 && !parsedDiet && (
               <button
                 type="button"
                 onClick={() => {
                   triggerHaptic("light");
                   clearBanners();
-                  navigateToStep(4);
+                  navigateToStep(5);
                 }}
                 className="flex min-h-[44px] w-full cursor-pointer items-center justify-center text-[13px] font-medium text-[var(--text-secondary)]"
               >
@@ -2129,13 +2280,13 @@ export default function OnboardingPage() {
               </button>
             )}
 
-            {step === 4 && !parsedWorkout && parsedDiet && (
+            {step === 5 && !parsedWorkout && parsedDiet && (
               <button
                 type="button"
                 onClick={() => {
                   triggerHaptic("light");
                   clearBanners();
-                  navigateToStep(5);
+                  navigateToStep(6);
                 }}
                 className="flex min-h-[44px] w-full cursor-pointer items-center justify-center text-[13px] font-medium text-[var(--text-secondary)]"
               >
@@ -2157,6 +2308,16 @@ export default function OnboardingPage() {
           </button>
         )}
       </footer>
+
+      <AvatarCropSheet
+        open={pendingAvatarFile !== null}
+        file={pendingAvatarFile}
+        onCancel={() => setPendingAvatarFile(null)}
+        onConfirm={(croppedFile) => {
+          setPendingAvatarFile(null);
+          void handleCroppedAvatarUpload(croppedFile);
+        }}
+      />
     </div>
   );
 }

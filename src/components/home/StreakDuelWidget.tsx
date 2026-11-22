@@ -14,6 +14,7 @@ import {
   type ApolloMoodGlow,
   type ApolloState,
 } from "@/components/apollo/ApolloMascot";
+import ThermalDial from "@/components/pinui/ThermalDial";
 import { AnimatedNumber } from "@/components/ui/AnimatedNumber";
 import { AppIcon, IconSwap } from "@/components/ui/AppIcon";
 import { GroupedSection } from "@/components/ui/GroupedSection";
@@ -105,6 +106,15 @@ function resolveModalApolloState(
   return coupleStreak > 0 || completedToday ? "fire" : "laugh_wave";
 }
 
+function getStreakThermalStage(days: number): string {
+  if (days <= 0) return "Apagado";
+  if (days <= 2) return "Faísca";
+  if (days <= 6) return "Aquecendo";
+  if (days <= 13) return "Em\u00A0Chamas";
+  if (days <= 29) return "Imparável";
+  return "Lenda";
+}
+
 export function StreakDuelWidget({
   myName,
   myAvatarUrl,
@@ -121,7 +131,15 @@ export function StreakDuelWidget({
   const [modalOpen, setModalOpen] = useState(false);
   const [modalStage, setModalStage] = useState<ModalStage>("splash");
   const [apolloCheer, setApolloCheer] = useState(false);
+  const [dialPreview, setDialPreview] = useState<{
+    value: number;
+    label: string;
+  } | null>(null);
+  const [dialResetKey, setDialResetKey] = useState(0);
   const cheerTimerRef = useRef<number | null>(null);
+
+  const actualDialValue = Math.max(0, Math.min(30, coupleStreak));
+  const isStreakFrozen = apolloState === "frozen";
 
   const moodGlow = getMoodGlow(apolloState);
   const modalApolloState = resolveModalApolloState(
@@ -168,6 +186,8 @@ export function StreakDuelWidget({
     triggerHaptic("light");
     clearCheerTimer();
     setApolloCheer(false);
+    setDialPreview(null);
+    setDialResetKey(0);
     setModalStage("splash");
     setModalOpen(true);
   }, [clearCheerTimer]);
@@ -905,10 +925,64 @@ export function StreakDuelWidget({
                     </motion.div>
                   </div>
 
+                  {/* Termômetro da chama (PinUI ThermalDial) */}
+                  <motion.div
+                    {...bentoMotion(0)}
+                    className="opal-ambient-card flex flex-col items-center gap-3 p-4"
+                  >
+                    <div className="flex w-full items-center justify-between gap-2">
+                      <span className="text-[13px] font-bold text-[var(--text-primary)]">
+                        Termômetro da chama
+                      </span>
+                      {dialPreview && dialPreview.value !== actualDialValue ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            triggerHaptic("light");
+                            setDialPreview(null);
+                            setDialResetKey((prev) => prev + 1);
+                          }}
+                          className="pressable-touch inline-flex min-h-[36px] cursor-pointer items-center gap-1 rounded-full border border-[var(--border-hairline-strong)] bg-[var(--surface-3)] px-3 text-[11px] font-semibold text-[var(--text-primary)] transition-colors hover:border-[var(--accent-mint-border)]"
+                        >
+                          Atual: {actualDialValue}d
+                        </button>
+                      ) : (
+                        <span className="inline-flex min-h-[36px] items-center rounded-full border border-[var(--border-hairline)] bg-[var(--surface-2)] px-3 text-[11px] font-semibold text-[var(--text-secondary)]">
+                          {isStreakFrozen
+                            ? "Protegido"
+                            : getStreakThermalStage(actualDialValue)}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex w-full justify-center">
+                      <ThermalDial
+                        key={dialResetKey}
+                        size={252}
+                        min={0}
+                        max={30}
+                        defaultValue={actualDialValue}
+                        showDegree={false}
+                        unitLabel="d"
+                        isFrozen={isStreakFrozen}
+                        getStageLabel={getStreakThermalStage}
+                        hintText="Arraste o disco para ver como a chama esquenta"
+                        ariaLabel="Termômetro da sequência do casal"
+                        onChange={(value, label) =>
+                          setDialPreview({ value, label })
+                        }
+                      />
+                    </div>
+
+                    <p className="text-center text-[11px] text-[var(--text-secondary)]">
+                      0d Apagado · 3d Aquecendo · 7d Em Chamas · 14d+ Lenda
+                    </p>
+                  </motion.div>
+
                   {/* Staggered Overview 2x2 Bento Tiles Grid */}
                   <div className="grid grid-cols-2 gap-3">
                     <motion.div
-                      {...bentoMotion(0)}
+                      {...bentoMotion(1)}
                       className="opal-ambient-card flex flex-col justify-between gap-2.5 p-4"
                     >
                       <div className="flex items-center justify-between gap-2">
@@ -936,7 +1010,7 @@ export function StreakDuelWidget({
                     </motion.div>
 
                     <motion.div
-                      {...bentoMotion(1)}
+                      {...bentoMotion(2)}
                       className="opal-ambient-card flex flex-col justify-between gap-2.5 p-4"
                     >
                       <div className="flex items-center justify-between gap-2">
@@ -966,7 +1040,7 @@ export function StreakDuelWidget({
                     </motion.div>
 
                     <motion.div
-                      {...bentoMotion(2)}
+                      {...bentoMotion(3)}
                       className="opal-ambient-card flex flex-col justify-between gap-2.5 p-4"
                     >
                       <div className="flex items-center justify-between gap-2">
@@ -991,7 +1065,7 @@ export function StreakDuelWidget({
                     </motion.div>
 
                     <motion.div
-                      {...bentoMotion(3)}
+                      {...bentoMotion(4)}
                       className="opal-ambient-card flex flex-col justify-between gap-2.5 p-4"
                     >
                       <div className="flex items-center justify-between gap-2">
@@ -1033,7 +1107,7 @@ export function StreakDuelWidget({
 
                   {/* Missão Diária Card */}
                   <motion.div
-                    {...bentoMotion(4)}
+                    {...bentoMotion(5)}
                     className="opal-ambient-card space-y-3 p-4"
                   >
                     <div className="flex items-center justify-between gap-2">
