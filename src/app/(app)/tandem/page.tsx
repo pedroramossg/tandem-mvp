@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import {
   useCallback,
   useEffect,
+  useRef,
   useState,
   type ChangeEvent,
   type FormEvent,
@@ -41,6 +42,7 @@ export default function TandemPage() {
   const [photoUrl, setPhotoUrl] = useState<string | null>(null);
   const [photoUploading, setPhotoUploading] = useState(false);
   const [posting, setPosting] = useState(false);
+  const postingRef = useRef(false);
 
   // Nudges & feedback
   const [nudgeBusy, setNudgeBusy] = useState(false);
@@ -153,7 +155,7 @@ export default function TandemPage() {
 
   const handleCreatePost = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (posting || photoUploading) return;
+    if (posting || postingRef.current || photoUploading) return;
     const trimmedCaption = caption.trim();
     if (!trimmedCaption && !photoUrl) {
       triggerHaptic("error");
@@ -163,6 +165,7 @@ export default function TandemPage() {
 
     setErrorBanner(null);
     setStatusBanner(null);
+    postingRef.current = true;
     setPosting(true);
     triggerHaptic("light");
 
@@ -185,7 +188,6 @@ export default function TandemPage() {
       if (!res.ok || !body.post) {
         triggerHaptic("error");
         setErrorBanner(body.error || "Não foi possível publicar no feed.");
-        setPosting(false);
         return;
       }
 
@@ -198,6 +200,7 @@ export default function TandemPage() {
       triggerHaptic("error");
       setErrorBanner("Falha de rede ao publicar.");
     } finally {
+      postingRef.current = false;
       setPosting(false);
     }
   };

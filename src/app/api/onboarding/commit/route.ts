@@ -14,6 +14,7 @@ import { csrfForbiddenResponse, verifyCsrf } from "@/lib/security/csrf";
 import { redactSensitive, writeAuditLog } from "@/lib/security/logger";
 import { parseJsonBody } from "@/lib/security/schemas";
 import { getRequestSignals } from "@/lib/security/session";
+import { getLocalDateInfo, safeInvalidateTodayCache } from "@/lib/streak/engine";
 
 export async function POST(req: NextRequest) {
   if (!verifyCsrf(req)) {
@@ -281,7 +282,7 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      await tx.query(
+      const userRes = await tx.query<{ timezone: string | null }>(
         `
         UPDATE users
         SET
@@ -289,6 +290,7 @@ export async function POST(req: NextRequest) {
           daily_water_goal_ml = COALESCE($2, daily_water_goal_ml),
           daily_kcal_target = CASE WHEN $3::boolean THEN $4 ELSE daily_kcal_target END
         WHERE id = $1
+        RETURNING timezone
         `,
         [auth.userId, resolvedWaterGoal, hasKcalUpdate, resolvedKcalTarget]
       );
@@ -311,6 +313,7 @@ export async function POST(req: NextRequest) {
         onboardingCompleted: true,
         dietPlanId,
         workoutRoutineId,
+        timezone: userRes.rows[0]?.timezone ?? null,
       };
     });
 
@@ -327,7 +330,20 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    return applyRefreshedCookies(jsonNoStore(result, 201), auth);
+    const localDate = getLocalDateInfo(result.timezone).localDate;
+    await safeInvalidateTodayCache(auth.userId, localDate);
+
+    return applyRefreshedCookies(
+      jsonNoStore(
+        {
+          onboardingCompleted: result.onboardingCompleted,
+          dietPlanId: result.dietPlanId,
+          workoutRoutineId: result.workoutRoutineId,
+        },
+        201
+      ),
+      auth
+    );
   } catch (err) {
     console.error(
       JSON.stringify(

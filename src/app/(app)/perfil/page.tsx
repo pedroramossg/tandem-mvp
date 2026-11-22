@@ -14,7 +14,12 @@ import { GroupedRow, GroupedSection } from "@/components/ui/GroupedSection";
 import { SkeletonCard } from "@/components/ui/Skeleton";
 import { SpringSheet } from "@/components/ui/SpringSheet";
 import { StickyHeader } from "@/components/ui/StickyHeader";
-import type { ParsedDietPlan, ParsedWorkoutRoutine } from "@/lib/ai/schemas";
+import {
+  parsedDietPlanSchema,
+  parsedWorkoutRoutineSchema,
+  type ParsedDietPlan,
+  type ParsedWorkoutRoutine,
+} from "@/lib/ai/schemas";
 import { triggerHaptic } from "@/lib/haptics";
 import type {
   DietDayResponse,
@@ -67,6 +72,7 @@ export default function PerfilPage() {
   const [parsedWorkout, setParsedWorkout] =
     useState<ParsedWorkoutRoutine | null>(null);
   const [committingPlan, setCommittingPlan] = useState(false);
+  const committingRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
 
   const [loggingOut, setLoggingOut] = useState(false);
@@ -432,20 +438,41 @@ export default function PerfilPage() {
   };
 
   const handleCommitReimport = async () => {
-    if (!importSheetMode || committingPlan) return;
-    if (importSheetMode === "diet" && !parsedDiet) return;
-    if (importSheetMode === "workout" && !parsedWorkout) return;
-
-    setCommittingPlan(true);
+    if (!importSheetMode || committingPlan || committingRef.current) return;
     setErrorBanner(null);
+
+    let payload: Record<string, unknown>;
+    if (importSheetMode === "diet") {
+      if (!parsedDiet) return;
+      const check = parsedDietPlanSchema.safeParse(parsedDiet);
+      if (!check.success) {
+        triggerHaptic("error");
+        setErrorBanner("Confira a dieta analisada antes de salvar.");
+        return;
+      }
+      payload = {
+        dietPlan: check.data,
+        ...(dietRawText.trim() ? { rawDietText: dietRawText } : {}),
+      };
+    } else {
+      if (!parsedWorkout) return;
+      const check = parsedWorkoutRoutineSchema.safeParse(parsedWorkout);
+      if (!check.success) {
+        triggerHaptic("error");
+        setErrorBanner("Confira os dias de treino antes de salvar.");
+        return;
+      }
+      payload = {
+        workoutRoutine: check.data,
+        ...(workoutRawText.trim() ? { rawWorkoutText: workoutRawText } : {}),
+      };
+    }
+
+    committingRef.current = true;
+    setCommittingPlan(true);
     triggerHaptic("light");
 
     try {
-      const payload =
-        importSheetMode === "diet"
-          ? { dietPlan: parsedDiet, rawDietText: dietRawText }
-          : { workoutRoutine: parsedWorkout, rawWorkoutText: workoutRawText };
-
       const res = await fetch("/api/onboarding/commit", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -456,7 +483,6 @@ export default function PerfilPage() {
       if (!res.ok) {
         triggerHaptic("error");
         setErrorBanner(body.error || "Não foi possível atualizar o plano.");
-        setCommittingPlan(false);
         return;
       }
 
@@ -472,6 +498,7 @@ export default function PerfilPage() {
       triggerHaptic("error");
       setErrorBanner("Falha de rede ao salvar novo plano.");
     } finally {
+      committingRef.current = false;
       setCommittingPlan(false);
     }
   };
@@ -587,7 +614,7 @@ export default function PerfilPage() {
                         type="button"
                         disabled={pairingBusy}
                         onClick={() => void handleJoinPairCode()}
-                        className="pressable-touch min-h-[44px] cursor-pointer rounded-full border border-[var(--accent-mint-border)] bg-[var(--accent-mint-soft)] px-4 text-[13px] font-semibold text-[var(--accent-mint-text)] disabled:opacity-60"
+                        className="pressable-touch min-h-[44px] min-w-[44px] cursor-pointer rounded-full border border-[var(--accent-mint-border)] bg-[var(--accent-mint-soft)] px-4 text-[13px] font-semibold text-[var(--accent-mint-text)] disabled:opacity-60"
                       >
                         Entrar
                       </button>
@@ -666,7 +693,7 @@ export default function PerfilPage() {
                   type="button"
                   disabled={pushBusy || !pushConfigured}
                   onClick={() => void handleToggleWebPush()}
-                  className={`pressable-touch min-h-[44px] cursor-pointer rounded-full px-4 text-[13px] font-semibold disabled:opacity-50 ${
+                  className={`pressable-touch min-h-[44px] min-w-[44px] cursor-pointer rounded-full px-4 text-[13px] font-semibold disabled:opacity-50 ${
                     pushSubscribed
                       ? "border border-[var(--border-hairline)] bg-[var(--surface-3)] text-[var(--text-primary)]"
                       : "bg-[var(--accent-solid-bg)] text-[var(--accent-solid-fg)]"
@@ -744,7 +771,7 @@ export default function PerfilPage() {
                           prev.filter((item) => item !== timeStr)
                         );
                       }}
-                      className="font-lcd inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-3)] px-3.5 text-[13px] font-semibold text-[var(--text-primary)]"
+                      className="font-lcd inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-3)] px-3.5 text-[13px] font-semibold text-[var(--text-primary)]"
                     >
                       <span>{timeStr}</span>
                       <AppIcon name="close" size={13} />

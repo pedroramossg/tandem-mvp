@@ -703,4 +703,108 @@ Sábado: repetir treino de Segunda`;
     expect(commitRes.cookies.get(ACCESS_COOKIE_NAME)?.httpOnly).toBe(true);
     expect(commitRes.cookies.get(REFRESH_COOKIE_NAME)?.httpOnly).toBe(true);
   });
+
+  it("supports partial diet-only and workout-only commits in onboardingCommitSchema and POST /api/onboarding/commit", async () => {
+    const sampleDietRaw = fs.readFileSync(
+      path.join(process.cwd(), "tests/fixtures/formato-dieta-exemplo.md"),
+      "utf8"
+    );
+    const dietPlan = parseDietDeterministic(sampleDietRaw);
+    const workoutRoutine = parseWorkoutDeterministic(
+      "Segunda: Peito\n• Supino Reto 3x 8-12"
+    );
+
+    expect(onboardingCommitSchema.safeParse({ dietPlan }).success).toBe(true);
+    expect(onboardingCommitSchema.safeParse({ workoutRoutine }).success).toBe(true);
+    expect(onboardingCommitSchema.safeParse({}).success).toBe(false);
+
+    const token = signAccessToken(
+      { userId: "user-1", coupleId: "couple-1", sessionId: "sess-1" },
+      TEST_SESSION_SECRET
+    );
+
+    // 1. Diet-only partial commit: deactivates/inserts diet_plans, leaves workout_routines untouched
+    const dietCalls: string[] = [];
+    mockQuery.mockResolvedValueOnce({
+      rows: [makeSessionRow({ couple_id: "couple-1" })],
+    });
+    mockWithTransaction.mockImplementationOnce(async (fn) =>
+      fn({
+        query: vi.fn(async (sql: string) => {
+          dietCalls.push(sql);
+          if (sql.includes("INSERT INTO diet_plans")) {
+            return { rows: [{ id: "diet-only-1" }] };
+          }
+          if (sql.includes("INSERT INTO meal_slots")) {
+            return { rows: [{ id: "slot-only-1" }] };
+          }
+          if (sql.includes("UPDATE users")) {
+            return { rows: [{ timezone: "America/Sao_Paulo" }] };
+          }
+          return { rows: [] };
+        }),
+      })
+    );
+
+    const dietOnlyRes = await commitPost(
+      new NextRequest("http://localhost:3000/api/onboarding/commit", {
+        method: "POST",
+        headers: {
+          origin: "http://localhost:3000",
+          "content-type": "application/json",
+          cookie: `${ACCESS_COOKIE_NAME}=${token}`,
+        },
+        body: JSON.stringify({ dietPlan }),
+      })
+    );
+    expect(dietOnlyRes.status).toBe(201);
+    const dietOnlyBody = await dietOnlyRes.json();
+    expect(dietOnlyBody.dietPlanId).toBe("diet-only-1");
+    expect(dietOnlyBody.workoutRoutineId).toBeNull();
+    expect(dietCalls.some((s) => s.includes("workout_routines"))).toBe(false);
+    expect(dietCalls.some((s) => s.includes("INSERT INTO diet_plans"))).toBe(true);
+
+    // 2. Workout-only partial commit: deactivates/inserts workout_routines, leaves diet_plans untouched
+    const workoutCalls: string[] = [];
+    mockQuery.mockResolvedValueOnce({
+      rows: [makeSessionRow({ couple_id: "couple-1" })],
+    });
+    mockWithTransaction.mockImplementationOnce(async (fn) =>
+      fn({
+        query: vi.fn(async (sql: string) => {
+          workoutCalls.push(sql);
+          if (sql.includes("INSERT INTO workout_routines")) {
+            return { rows: [{ id: "routine-only-1" }] };
+          }
+          if (sql.includes("INSERT INTO workout_days")) {
+            return { rows: [{ id: "day-only-1" }] };
+          }
+          if (sql.includes("UPDATE users")) {
+            return { rows: [{ timezone: "America/Sao_Paulo" }] };
+          }
+          return { rows: [] };
+        }),
+      })
+    );
+
+    const workoutOnlyRes = await commitPost(
+      new NextRequest("http://localhost:3000/api/onboarding/commit", {
+        method: "POST",
+        headers: {
+          origin: "http://localhost:3000",
+          "content-type": "application/json",
+          cookie: `${ACCESS_COOKIE_NAME}=${token}`,
+        },
+        body: JSON.stringify({ workoutRoutine }),
+      })
+    );
+    expect(workoutOnlyRes.status).toBe(201);
+    const workoutOnlyBody = await workoutOnlyRes.json();
+    expect(workoutOnlyBody.dietPlanId).toBeNull();
+    expect(workoutOnlyBody.workoutRoutineId).toBe("routine-only-1");
+    expect(workoutCalls.some((s) => s.includes("diet_plans"))).toBe(false);
+    expect(workoutCalls.some((s) => s.includes("INSERT INTO workout_routines"))).toBe(
+      true
+    );
+  });
 });

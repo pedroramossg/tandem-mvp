@@ -83,6 +83,8 @@ export function FeedList({
     estimateSize: () => 220,
     overscan: 4,
     scrollMargin,
+    getItemKey: (index) => items[index]?.id ?? index,
+    measureElement: (element) => element.getBoundingClientRect().height,
   });
 
   if (items.length === 0) {
@@ -196,6 +198,14 @@ export function FeedList({
                       loading="lazy"
                       decoding="async"
                       onLoad={() => {
+                        const rowEl = listRef.current?.querySelector(
+                          `[data-index="${virtualRow.index}"]`
+                        );
+                        if (rowEl) {
+                          virtualizer.measureElement(rowEl);
+                        }
+                      }}
+                      onError={() => {
                         const rowEl = listRef.current?.querySelector(
                           `[data-index="${virtualRow.index}"]`
                         );

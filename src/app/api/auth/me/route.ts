@@ -222,27 +222,39 @@ export async function PATCH(req: NextRequest) {
   const hasKcalTarget = data.dailyKcalTarget !== undefined;
 
   try {
-    const res = await query<PublicUserRow>(
+    const res = await query<PublicUserRow & { prev_timezone?: string | null }>(
       `
-      UPDATE users
-      SET
-        display_name = COALESCE($2, display_name),
-        timezone = COALESCE($3, timezone),
-        daily_water_goal_ml = COALESCE($4, daily_water_goal_ml),
-        daily_kcal_target = CASE WHEN $5::boolean THEN $6 ELSE daily_kcal_target END,
-        notification_prefs = COALESCE($7::jsonb, notification_prefs)
-      WHERE id = $1
-      RETURNING
-        id,
-        email,
-        display_name,
-        avatar_url,
-        timezone,
-        daily_water_goal_ml,
-        daily_kcal_target,
-        notification_prefs,
-        onboarding_completed,
-        created_at
+      WITH prev AS (
+        SELECT timezone AS prev_timezone
+        FROM users
+        WHERE id = $1
+      ),
+      upd AS (
+        UPDATE users
+        SET
+          display_name = COALESCE($2, display_name),
+          timezone = COALESCE($3, timezone),
+          daily_water_goal_ml = COALESCE($4, daily_water_goal_ml),
+          daily_kcal_target = CASE WHEN $5::boolean THEN $6 ELSE daily_kcal_target END,
+          notification_prefs = COALESCE($7::jsonb, notification_prefs)
+        WHERE id = $1
+        RETURNING
+          id,
+          email,
+          display_name,
+          avatar_url,
+          timezone,
+          daily_water_goal_ml,
+          daily_kcal_target,
+          notification_prefs,
+          onboarding_completed,
+          created_at
+      )
+      SELECT
+        upd.*,
+        prev.prev_timezone
+      FROM upd
+      CROSS JOIN prev
       `,
       [
         auth.userId,
@@ -263,8 +275,11 @@ export async function PATCH(req: NextRequest) {
       );
     }
 
-    const localDate = getLocalDateInfo(updated.timezone).localDate;
-    await safeInvalidateTodayCache(auth.userId, localDate);
+    const oldLocalDate = getLocalDateInfo(
+      updated.prev_timezone ?? updated.timezone
+    ).localDate;
+    const newLocalDate = getLocalDateInfo(updated.timezone).localDate;
+    await safeInvalidateTodayCache(auth.userId, oldLocalDate, newLocalDate);
 
     return applyRefreshedCookies(
       jsonNoStore({ user: sanitizeUser(updated) }, 200),

@@ -18,6 +18,7 @@ import {
   type ExerciseCatalogItem,
 } from "@/lib/catalog/exercises";
 import { uploadCouplePhoto } from "@/lib/client/upload-photo";
+import { safeRandomUuid } from "@/lib/client-uuid";
 import { triggerHaptic } from "@/lib/haptics";
 import type {
   PreviousExerciseSet,
@@ -57,10 +58,7 @@ export interface ActiveWorkoutSheetProps {
 }
 
 function makeUid(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return crypto.randomUUID();
-  }
-  return `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+  return safeRandomUuid();
 }
 
 function buildInitialExercises(
@@ -134,6 +132,7 @@ export function ActiveWorkoutSheet({
   const [photoUploading, setPhotoUploading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const savingRef = useRef(false);
 
   const pickerScrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -406,7 +405,7 @@ export function ActiveWorkoutSheet({
   };
 
   const handleFinishSubmit = async () => {
-    if (saving) return;
+    if (saving || savingRef.current) return;
     setErrorBanner(null);
 
     const payloadSets: Array<{
@@ -454,6 +453,7 @@ export function ActiveWorkoutSheet({
       return;
     }
 
+    savingRef.current = true;
     setSaving(true);
     triggerHaptic("light");
 
@@ -483,7 +483,6 @@ export function ActiveWorkoutSheet({
       if (!res.ok || !body.session) {
         triggerHaptic("error");
         setErrorBanner(body.error || "Não foi possível salvar o treino.");
-        setSaving(false);
         return;
       }
 
@@ -497,6 +496,7 @@ export function ActiveWorkoutSheet({
       triggerHaptic("error");
       setErrorBanner("Falha de conexão ao salvar treino.");
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
@@ -517,12 +517,13 @@ export function ActiveWorkoutSheet({
         viewMode === "active" ? (
           <button
             type="button"
+            disabled={saving}
             onClick={() => {
               triggerHaptic("light");
               setErrorBanner(null);
               setViewMode("finish");
             }}
-            className="pressable-touch flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-full bg-[var(--accent-solid-bg)] px-4 text-[13px] font-semibold text-[var(--accent-solid-fg)]"
+            className="pressable-touch flex min-h-[44px] min-w-[44px] cursor-pointer items-center gap-1.5 rounded-full bg-[var(--accent-solid-bg)] px-4 text-[13px] font-semibold text-[var(--accent-solid-fg)] disabled:opacity-50"
           >
             <AppIcon name="check" size={15} />
             <span>Finalizar</span>
@@ -856,7 +857,7 @@ export function ActiveWorkoutSheet({
                           })
                         );
                       }}
-                      className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-full px-3 text-[13px] font-semibold text-[var(--accent-mint-text)] hover:bg-[var(--surface-3)]"
+                      className="inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center gap-1.5 rounded-full px-3 text-[13px] font-semibold text-[var(--accent-mint-text)] hover:bg-[var(--surface-3)]"
                     >
                       <AppIcon name="plus" size={15} />
                       <span>Adicionar série</span>
@@ -875,7 +876,7 @@ export function ActiveWorkoutSheet({
                             )
                           );
                         }}
-                        className="inline-flex min-h-[44px] cursor-pointer items-center gap-1 rounded-full px-3 text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-3)]"
+                        className="inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center gap-1 rounded-full px-3 text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-3)]"
                       >
                         <AppIcon name="minus" size={14} />
                         <span>Remover última</span>
@@ -1115,7 +1116,7 @@ export function ActiveWorkoutSheet({
                   <button
                     type="button"
                     onClick={() => setPhotoUrl(null)}
-                    className="min-h-[44px] cursor-pointer px-3 text-[13px] font-medium text-[var(--status-danger)]"
+                    className="min-h-[44px] min-w-[44px] cursor-pointer px-3 text-[13px] font-medium text-[var(--status-danger)]"
                   >
                     Remover foto
                   </button>

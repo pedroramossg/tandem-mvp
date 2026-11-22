@@ -68,7 +68,7 @@ export function LcdRestTimer({
             triggerHaptic("light");
             onAdjust(-15);
           }}
-          className="pressable-touch flex min-h-[44px] cursor-pointer items-center justify-center rounded-2xl bg-[var(--surface-2)] px-3 text-[13px] font-semibold text-[var(--text-primary)]"
+          className="pressable-touch flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-2xl bg-[var(--surface-2)] px-3 text-[13px] font-semibold text-[var(--text-primary)]"
         >
           -15s
         </button>
@@ -78,7 +78,7 @@ export function LcdRestTimer({
             triggerHaptic("light");
             onAdjust(15);
           }}
-          className="pressable-touch flex min-h-[44px] cursor-pointer items-center justify-center rounded-2xl bg-[var(--surface-2)] px-3 text-[13px] font-semibold text-[var(--text-primary)]"
+          className="pressable-touch flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-2xl bg-[var(--surface-2)] px-3 text-[13px] font-semibold text-[var(--text-primary)]"
         >
           +15s
         </button>
@@ -88,7 +88,7 @@ export function LcdRestTimer({
             triggerHaptic("light");
             onSkip();
           }}
-          className="pressable-touch flex min-h-[44px] cursor-pointer items-center justify-center gap-1 rounded-2xl bg-[var(--accent-solid-bg)] px-3 text-[13px] font-semibold text-[var(--accent-solid-fg)]"
+          className="pressable-touch flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center gap-1 rounded-2xl bg-[var(--accent-solid-bg)] px-3 text-[13px] font-semibold text-[var(--accent-solid-fg)]"
         >
           <span>Pular</span>
           <AppIcon name="chevronRight" size={14} />

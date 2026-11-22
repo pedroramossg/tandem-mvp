@@ -2,13 +2,14 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useState, type ChangeEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
 import { AppIcon } from "@/components/ui/AppIcon";
 import { GroupedSection } from "@/components/ui/GroupedSection";
 import { SkeletonCard } from "@/components/ui/Skeleton";
 import { SpringSheet } from "@/components/ui/SpringSheet";
 import { StickyHeader } from "@/components/ui/StickyHeader";
 import { uploadCouplePhoto } from "@/lib/client/upload-photo";
+import { safeRandomUuid } from "@/lib/client-uuid";
 import { triggerHaptic } from "@/lib/haptics";
 import type {
   DietDayResponse,
@@ -39,10 +40,7 @@ function formatDaySelectorLabel(dateStr: string, localDate: string): string {
 }
 
 function makeIdempotencyKey(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return crypto.randomUUID();
-  }
-  return `meal-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  return safeRandomUuid();
 }
 
 export default function DietaPage() {
@@ -64,6 +62,9 @@ export default function DietaPage() {
   const [photoUploading, setPhotoUploading] = useState(false);
   const [shareToFeed, setShareToFeed] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const inFlightKeysRef = useRef<Set<string>>(new Set());
+  const deletingIdsRef = useRef<Set<string>>(new Set());
+  const submittingFreeRef = useRef(false);
 
   const loadDay = useCallback(
     async (targetDate: string | null) => {
@@ -116,6 +117,8 @@ export default function DietaPage() {
     extra?: { photoUrl?: string | null; shareToFeed?: boolean; caption?: string | null }
   ) => {
     if (!data) return;
+    const lockKey = `${slot.id}:${option.id}`;
+    if (inFlightKeysRef.current.has(lockKey)) return;
     setErrorBanner(null);
     setStatusBanner(null);
 
@@ -131,7 +134,9 @@ export default function DietaPage() {
       return;
     }
 
-    const tempId = `temp-${makeIdempotencyKey()}`;
+    inFlightKeysRef.current.add(lockKey);
+    const idempotencyKey = makeIdempotencyKey();
+    const tempId = `temp-${idempotencyKey}`;
     const optimisticLog: MealLogItem = {
       id: tempId,
       slotId: slot.id,
@@ -162,7 +167,7 @@ export default function DietaPage() {
           photoUrl: extra?.photoUrl ?? null,
           shareToFeed: Boolean(extra?.shareToFeed),
           caption: extra?.caption || `${slot.name}: ${option.title}`,
-          idempotencyKey: makeIdempotencyKey(),
+          idempotencyKey,
         }),
       });
 
@@ -192,11 +197,13 @@ export default function DietaPage() {
       setData(previousSnapshot);
       triggerHaptic("error");
       setErrorBanner("Erro de rede ao registrar refeição.");
+    } finally {
+      inFlightKeysRef.current.delete(lockKey);
     }
   };
 
   const handleLogFreeMeal = async () => {
-    if (!data || submitting) return;
+    if (!data || submitting || submittingFreeRef.current) return;
     setErrorBanner(null);
     setStatusBanner(null);
 
@@ -213,7 +220,8 @@ export default function DietaPage() {
     }
 
     const titleText = freeTitle.trim() || "Refeição Livre";
-    const tempId = `temp-${makeIdempotencyKey()}`;
+    const idempotencyKey = makeIdempotencyKey();
+    const tempId = `temp-${idempotencyKey}`;
     const optimisticLog: MealLogItem = {
       id: tempId,
       slotId: null,
@@ -226,6 +234,7 @@ export default function DietaPage() {
     };
 
     const previousSnapshot = data;
+    submittingFreeRef.current = true;
     setSubmitting(true);
     setData({
       ...data,
@@ -244,7 +253,7 @@ export default function DietaPage() {
           photoUrl,
           shareToFeed,
           caption: caption.trim() || titleText,
-          idempotencyKey: makeIdempotencyKey(),
+          idempotencyKey,
         }),
       });
 
@@ -257,7 +266,6 @@ export default function DietaPage() {
         setData(previousSnapshot);
         triggerHaptic("error");
         setErrorBanner(body.error || "Não foi possível salvar a Refeição Livre.");
-        setSubmitting(false);
         return;
       }
 
@@ -276,12 +284,16 @@ export default function DietaPage() {
       triggerHaptic("error");
       setErrorBanner("Falha de conexão ao salvar Refeição Livre.");
     } finally {
+      submittingFreeRef.current = false;
       setSubmitting(false);
     }
   };
 
   const handleDeleteLog = async (log: MealLogItem) => {
-    if (!data || log.id.startsWith("temp-")) return;
+    if (!data || log.id.startsWith("temp-") || deletingIdsRef.current.has(log.id)) {
+      return;
+    }
+    deletingIdsRef.current.add(log.id);
     setErrorBanner(null);
     setStatusBanner(null);
 
@@ -313,6 +325,8 @@ export default function DietaPage() {
       setData(previousSnapshot);
       triggerHaptic("error");
       setErrorBanner("Falha de rede ao desfazer registro.");
+    } finally {
+      deletingIdsRef.current.delete(log.id);
     }
   };
 
@@ -546,7 +560,7 @@ export default function DietaPage() {
                       <button
                         type="button"
                         onClick={() => void handleDeleteLog(log)}
-                        className="flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1 rounded-full px-3 text-[12px] font-semibold text-[var(--status-danger)] hover:bg-[var(--surface-3)]"
+                        className="flex min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-center gap-1 rounded-full px-3 text-[12px] font-semibold text-[var(--status-danger)] hover:bg-[var(--surface-3)]"
                       >
                         <AppIcon name="trash" size={14} />
                         <span>Desfazer</span>
@@ -626,7 +640,7 @@ export default function DietaPage() {
                         <button
                           type="button"
                           onClick={() => void handleDeleteLog(log)}
-                          className="flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1 rounded-full px-3 text-[12px] font-semibold text-[var(--status-danger)] hover:bg-[var(--surface-3)]"
+                          className="flex min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-center gap-1 rounded-full px-3 text-[12px] font-semibold text-[var(--status-danger)] hover:bg-[var(--surface-3)]"
                         >
                           <AppIcon name="trash" size={14} />
                           <span>Desfazer</span>
@@ -766,7 +780,7 @@ export default function DietaPage() {
                 <button
                   type="button"
                   onClick={() => setPhotoUrl(null)}
-                  className="min-h-[44px] cursor-pointer px-3 text-[13px] font-medium text-[var(--status-danger)]"
+                  className="min-h-[44px] min-w-[44px] cursor-pointer px-3 text-[13px] font-medium text-[var(--status-danger)]"
                 >
                   Remover
                 </button>

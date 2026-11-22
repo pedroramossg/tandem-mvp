@@ -210,12 +210,9 @@ export const onboardingCommitSchema = z
     dailyKcalTarget: z.number().int().min(500).max(10_000).nullable().optional(),
   })
   .strict()
-  .refine(
-    (data) => data.dietPlan !== undefined || data.workoutRoutine !== undefined,
-    {
-      message: "At least one of dietPlan or workoutRoutine must be provided",
-    }
-  );
+  .refine((d) => Boolean(d.dietPlan || d.workoutRoutine), {
+    message: "Provide dietPlan or workoutRoutine",
+  });
 
 export type ParseInput = z.infer<typeof parseInputSchema>;
 export type ParsedMealOption = z.infer<typeof mealOptionSchema>;
