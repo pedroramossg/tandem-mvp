@@ -1402,4 +1402,110 @@ describe("Zero-Trust Auth & Security", () => {
       else process.env.SESSION_SECRET = prevSecret;
     }
   });
+
+  it("regenerates invite_code_hash and invite_code_preview on POST /api/couple/pair action=regenerate while unpaired, and returns 409 once paired", async () => {
+    const partnerAToken = signAccessToken(
+      { userId: "u1", coupleId: "c1", sessionId: "s1" },
+      TEST_SESSION_SECRET
+    );
+
+    // 1. Unpaired creator regenerates invite code -> 200 with updated hash + preview
+    mockQuery.mockResolvedValueOnce({
+      rows: [
+        {
+          id: "s1",
+          user_id: "u1",
+          ip_hash: hashSignal("untrusted-client"),
+          user_agent_hash: hashSignal("TandemPWA/1.0"),
+          expires_at: new Date(Date.now() + 60_000).toISOString(),
+          revoked_at: null,
+          couple_id: "c1",
+        },
+      ],
+    });
+    let updatedHash = "";
+    let updatedPreview = "";
+    let updatedCoupleId = "";
+    mockWithTransaction.mockImplementationOnce(async (fn) =>
+      fn({
+        query: vi.fn(async (sql: string, params?: unknown[]) => {
+          if (sql.includes("FROM couples") && sql.includes("WHERE partner_a_id = $1")) {
+            return {
+              rows: [{ id: "c1", partner_a_id: "u1", partner_b_id: null }],
+            };
+          }
+          if (sql.includes("UPDATE couples")) {
+            updatedHash = String(params?.[0] ?? "");
+            updatedPreview = String(params?.[1] ?? "");
+            updatedCoupleId = String(params?.[2] ?? "");
+            return { rows: [] };
+          }
+          return { rows: [] };
+        }),
+      })
+    );
+
+    const regenRes = await pairPost(
+      new NextRequest("http://localhost:3000/api/couple/pair", {
+        method: "POST",
+        headers: {
+          origin: "http://localhost:3000",
+          "user-agent": "TandemPWA/1.0",
+          "content-type": "application/json",
+          cookie: `${ACCESS_COOKIE_NAME}=${partnerAToken}`,
+        },
+        body: JSON.stringify({ action: "regenerate" }),
+      })
+    );
+    expect(regenRes.status).toBe(200);
+    expect(regenRes.headers.get("cache-control")).toBe("private, no-store");
+    const regenJson = await regenRes.json();
+    expect(regenJson.coupleId).toBe("c1");
+    expect(regenJson.paired).toBe(false);
+    expect(regenJson.inviteCode).toBeTruthy();
+    expect(updatedPreview).toBe(regenJson.inviteCode);
+    expect(updatedHash).toBe(sha256Hex(regenJson.inviteCode));
+    expect(updatedCoupleId).toBe("c1");
+
+    // 2. Paired couple rejects regenerate -> 409 Conflict
+    mockQuery.mockResolvedValueOnce({
+      rows: [
+        {
+          id: "s1",
+          user_id: "u1",
+          ip_hash: hashSignal("untrusted-client"),
+          user_agent_hash: hashSignal("TandemPWA/1.0"),
+          expires_at: new Date(Date.now() + 60_000).toISOString(),
+          revoked_at: null,
+          couple_id: "c1",
+        },
+      ],
+    });
+    mockWithTransaction.mockImplementationOnce(async (fn) =>
+      fn({
+        query: vi.fn(async (sql: string) => {
+          if (sql.includes("FROM couples") && sql.includes("WHERE partner_a_id = $1")) {
+            return {
+              rows: [{ id: "c1", partner_a_id: "u1", partner_b_id: "u2" }],
+            };
+          }
+          return { rows: [] };
+        }),
+      })
+    );
+
+    const pairedRegenRes = await pairPost(
+      new NextRequest("http://localhost:3000/api/couple/pair", {
+        method: "POST",
+        headers: {
+          origin: "http://localhost:3000",
+          "user-agent": "TandemPWA/1.0",
+          "content-type": "application/json",
+          cookie: `${ACCESS_COOKIE_NAME}=${partnerAToken}`,
+        },
+        body: JSON.stringify({ action: "regenerate" }),
+      })
+    );
+    expect(pairedRegenRes.status).toBe(409);
+  });
 });

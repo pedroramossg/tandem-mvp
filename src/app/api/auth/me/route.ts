@@ -76,6 +76,7 @@ interface MeQueryRow extends PublicUserRow {
   couple_id: string | null;
   partner_a_id: string | null;
   partner_b_id: string | null;
+  invite_code_preview: string | null;
   couple_streak: number | null;
   last_both_completed_date: string | Date | null;
   partner_id: string | null;
@@ -106,6 +107,7 @@ export async function GET(req: NextRequest) {
         c.id AS couple_id,
         c.partner_a_id,
         c.partner_b_id,
+        c.invite_code_preview,
         c.couple_streak,
         c.last_both_completed_date,
         CASE
@@ -150,6 +152,10 @@ export async function GET(req: NextRequest) {
             row.last_both_completed_date instanceof Date
               ? row.last_both_completed_date.toISOString().slice(0, 10)
               : row.last_both_completed_date,
+          pendingInviteCode:
+            row.partner_b_id === null && row.partner_a_id === authResult.auth.userId
+              ? (row.invite_code_preview ?? null)
+              : null,
           partner: row.partner_id
             ? {
                 id: row.partner_id,

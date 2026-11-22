@@ -287,7 +287,7 @@ export default function LoginPage() {
             ? { duration: 0 }
             : { duration: 0.38, ease: [0.22, 1, 0.36, 1] }
         }
-        className="flex flex-1 flex-col justify-between py-4"
+        className="flex flex-1 flex-col justify-between pt-5 pb-8"
       >
         <div className="flex flex-col items-center text-center">
           <ApolloMascot

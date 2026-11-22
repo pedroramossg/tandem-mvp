@@ -232,6 +232,7 @@ export interface MeProfileResponse {
     paired: boolean;
     coupleStreak: number;
     lastBothCompletedDate: string | null;
+    pendingInviteCode?: string | null;
     partner: {
       id: string;
       displayName: string | null;

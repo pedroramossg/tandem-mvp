@@ -44,6 +44,11 @@ export const pairCoupleSchema = z.union([
     .strict(),
   z
     .object({
+      action: z.literal("regenerate"),
+    })
+    .strict(),
+  z
+    .object({
       action: z.literal("join").optional(),
       inviteCode: z.string().trim().min(6).max(64),
     })

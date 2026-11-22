@@ -13,7 +13,7 @@ import {
 } from "@/app/(auth)/onboarding/onboarding-helpers";
 import { ApolloMascot } from "@/components/apollo/ApolloMascot";
 import { AnimatedNumber } from "@/components/ui/AnimatedNumber";
-import { AppIcon } from "@/components/ui/AppIcon";
+import { AppIcon, IconSwap } from "@/components/ui/AppIcon";
 import { GroupedRow, GroupedSection } from "@/components/ui/GroupedSection";
 import { SkeletonCard } from "@/components/ui/Skeleton";
 import { SpringSheet } from "@/components/ui/SpringSheet";
@@ -97,8 +97,10 @@ export default function PerfilPage() {
 
   // Pairing state
   const [generatedCode, setGeneratedCode] = useState<string | null>(null);
+  const [copiedCode, setCopiedCode] = useState(false);
   const [joinCodeInput, setJoinCodeInput] = useState("");
   const [pairingBusy, setPairingBusy] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
 
   // Editable preferences
   const [timezone, setTimezone] = useState("America/Sao_Paulo");
@@ -212,6 +214,9 @@ export default function PerfilPage() {
     void loadAll();
     return () => {
       abortRef.current?.abort();
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
     };
   }, [loadAll]);
 
@@ -500,19 +505,23 @@ export default function PerfilPage() {
     }
   };
 
-  const handleCreatePairCode = async () => {
+  const handlePairCodeAction = async (action: "create" | "regenerate") => {
     if (pairingBusy) return;
     setErrorBanner(null);
     setStatusBanner(null);
     setPairingBusy(true);
     triggerHaptic("light");
-    showApolloThinking("Gerando código de convite...");
+    showApolloThinking(
+      action === "regenerate"
+        ? "Gerando novo código de convite..."
+        : "Gerando código de convite..."
+    );
 
     try {
       const res = await fetch("/api/couple/pair", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "create" }),
+        body: JSON.stringify({ action }),
       });
       const body = (await res.json().catch(() => ({}))) as {
         inviteCode?: string;
@@ -528,9 +537,17 @@ export default function PerfilPage() {
       }
 
       setGeneratedCode(body.inviteCode ?? null);
+      setCopiedCode(false);
       triggerHaptic("confirm");
-      setStatusBanner("Código criado! Envie para seu par conectar.");
-      showApolloSuccess("Código criado!", "laugh_wave");
+      setStatusBanner(
+        action === "regenerate"
+          ? "Novo código gerado! Envie para seu par conectar."
+          : "Código criado! Envie para seu par conectar."
+      );
+      showApolloSuccess(
+        action === "regenerate" ? "Novo código gerado!" : "Código criado!",
+        "laugh_wave"
+      );
       void loadAll();
     } catch {
       const errMsg = "Erro de rede ao gerar código.";
@@ -540,6 +557,69 @@ export default function PerfilPage() {
     } finally {
       setPairingBusy(false);
     }
+  };
+
+  const writeInviteCodeToClipboard = async (code: string): Promise<boolean> => {
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(code);
+      return true;
+    }
+    if (typeof document !== "undefined") {
+      const el = document.createElement("textarea");
+      el.value = code;
+      el.setAttribute("readonly", "");
+      el.style.position = "fixed";
+      el.style.opacity = "0";
+      document.body.appendChild(el);
+      el.select();
+      const copied = document.execCommand("copy");
+      document.body.removeChild(el);
+      return copied;
+    }
+    return false;
+  };
+
+  const handleCopyInviteCode = async (code: string) => {
+    try {
+      const copied = await writeInviteCodeToClipboard(code);
+      if (!copied) {
+        triggerHaptic("error");
+        showApolloError("Não foi possível copiar o código.");
+        return;
+      }
+      setCopiedCode(true);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedCode(false);
+        copyTimerRef.current = null;
+      }, 2200);
+      triggerHaptic("confirm");
+      showApolloSuccess("Código copiado! Envie para seu par.", "laugh_wave");
+    } catch {
+      triggerHaptic("error");
+      showApolloError("Não foi possível copiar o código.");
+    }
+  };
+
+  const handleShareInviteCode = async (code: string) => {
+    triggerHaptic("light");
+    const shareText = `Entre no nosso Tandem com o código: ${code}`;
+    if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+      try {
+        await navigator.share({
+          title: "Convite do Tandem",
+          text: shareText,
+        });
+        return;
+      } catch (err) {
+        if (err instanceof Error && err.name === "AbortError") {
+          return;
+        }
+      }
+    }
+    await handleCopyInviteCode(code);
   };
 
   const handleJoinPairCode = async () => {
@@ -1106,55 +1186,143 @@ export default function PerfilPage() {
                   }
                 />
               ) : (
-                <div className="space-y-3 p-4">
-                  {generatedCode ? (
-                    <div className="rounded-2xl border border-[var(--accent-mint-border)] bg-[var(--accent-mint-soft)] p-3 text-center">
-                      <span className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-secondary)]">
-                        Código de convite
-                      </span>
-                      <span className="font-lcd mt-1 block text-lg font-bold tracking-[0.14em] text-[var(--text-primary)]">
-                        {generatedCode}
-                      </span>
-                    </div>
-                  ) : !profile.coupleId ? (
-                    <button
-                      type="button"
-                      disabled={pairingBusy}
-                      onClick={() => void handleCreatePairCode()}
-                      className="pressable-touch flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-[var(--accent-solid-bg)] px-4 text-[14px] font-semibold text-[var(--accent-solid-fg)] disabled:opacity-60"
-                    >
-                      <AppIcon name="heart" size={16} />
-                      <span>Gerar código para meu par</span>
-                    </button>
-                  ) : (
-                    <p className="text-[13px] text-[var(--text-secondary)]">
-                      Convite já criado. Aguardando seu par entrar com o código.
-                    </p>
-                  )}
+                (() => {
+                  const activeInviteCode =
+                    generatedCode ?? profile.couple?.pendingInviteCode ?? null;
 
-                  {!profile.coupleId && (
-                    <div className="flex items-center gap-2 pt-1">
-                      <input
-                        type="text"
-                        value={joinCodeInput}
-                        onChange={(e) =>
-                          setJoinCodeInput(e.target.value.toUpperCase())
-                        }
-                        placeholder="Código recebido..."
-                        aria-label="Código de pareamento"
-                        className="font-lcd min-h-[44px] flex-1 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-3)] px-4 text-[14px] tracking-[0.1em] text-[var(--text-primary)] placeholder:font-sans placeholder:tracking-normal focus:outline-none focus-visible:outline-none"
-                      />
-                      <button
-                        type="button"
-                        disabled={pairingBusy}
-                        onClick={() => void handleJoinPairCode()}
-                        className="pressable-touch min-h-[44px] min-w-[44px] cursor-pointer rounded-full border border-[var(--accent-mint-border)] bg-[var(--accent-mint-soft)] px-4 text-[13px] font-semibold text-[var(--accent-mint-text)] disabled:opacity-60"
-                      >
-                        Entrar
-                      </button>
+                  return (
+                    <div className="space-y-3 p-4">
+                      {activeInviteCode ? (
+                        <div className="space-y-3 rounded-2xl border border-[var(--accent-mint-border)] bg-[var(--accent-mint-soft)] p-4">
+                          <div className="text-center">
+                            <span className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-secondary)]">
+                              Código de convite ativo
+                            </span>
+                            <span className="font-lcd mt-1.5 block text-2xl font-bold tracking-[0.14em] text-[var(--text-primary)] select-all">
+                              {activeInviteCode}
+                            </span>
+                            <span className="mt-1 block text-[12px] text-[var(--text-secondary)]">
+                              Envie este código para seu par conectar as contas.
+                            </span>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleCopyInviteCode(activeInviteCode)
+                              }
+                              className="pressable-touch flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-full border border-[var(--border-hairline-strong)] bg-[var(--surface-1)] px-3 text-[13px] font-semibold text-[var(--text-primary)]"
+                            >
+                              <IconSwap
+                                name={copiedCode ? "check" : "copy"}
+                                size={16}
+                                className={
+                                  copiedCode
+                                    ? "text-[var(--accent-mint-text)]"
+                                    : undefined
+                                }
+                              />
+                              <span>
+                                {copiedCode ? "Copiado!" : "Copiar código"}
+                              </span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleShareInviteCode(activeInviteCode)
+                              }
+                              className="pressable-touch flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-full bg-[var(--accent-solid-bg)] px-3 text-[13px] font-semibold text-[var(--accent-solid-fg)]"
+                            >
+                              <AppIcon name="send" size={15} />
+                              <span>Compartilhar</span>
+                            </button>
+                          </div>
+
+                          <button
+                            type="button"
+                            disabled={pairingBusy}
+                            onClick={() =>
+                              void handlePairCodeAction(
+                                profile.coupleId ? "regenerate" : "create"
+                              )
+                            }
+                            className="pressable-touch flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-2)]/80 px-4 text-[13px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-60"
+                          >
+                            <AppIcon name="bolt" size={15} />
+                            <span>
+                              {pairingBusy
+                                ? "Gerando novo código..."
+                                : "Gerar novo código"}
+                            </span>
+                          </button>
+                        </div>
+                      ) : profile.coupleId ? (
+                        <div className="space-y-3 rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-3)]/70 p-4">
+                          <div>
+                            <p className="text-[14px] font-semibold text-[var(--text-primary)]">
+                              Código de convite ativo
+                            </p>
+                            <p className="mt-0.5 text-[12px] text-[var(--text-secondary)]">
+                              Seu convite já existe, mas o código anterior não
+                              está mais visível. Gere um novo código para copiar
+                              e enviar ao seu par.
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={pairingBusy}
+                            onClick={() =>
+                              void handlePairCodeAction("regenerate")
+                            }
+                            className="pressable-touch flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-[var(--accent-solid-bg)] px-4 text-[14px] font-semibold text-[var(--accent-solid-fg)] disabled:opacity-60"
+                          >
+                            <AppIcon name="bolt" size={16} />
+                            <span>
+                              {pairingBusy
+                                ? "Gerando código..."
+                                : "Gerar código visível agora"}
+                            </span>
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={pairingBusy}
+                          onClick={() => void handlePairCodeAction("create")}
+                          className="pressable-touch flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-[var(--accent-solid-bg)] px-4 text-[14px] font-semibold text-[var(--accent-solid-fg)] disabled:opacity-60"
+                        >
+                          <AppIcon name="heart" size={16} />
+                          <span>Gerar código para meu par</span>
+                        </button>
+                      )}
+
+                      {!profile.coupleId && (
+                        <div className="flex items-center gap-2 pt-1">
+                          <input
+                            type="text"
+                            value={joinCodeInput}
+                            onChange={(e) =>
+                              setJoinCodeInput(e.target.value.toUpperCase())
+                            }
+                            placeholder="Código recebido..."
+                            aria-label="Código de pareamento"
+                            className="font-lcd min-h-[44px] flex-1 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-3)] px-4 text-[14px] tracking-[0.1em] text-[var(--text-primary)] placeholder:font-sans placeholder:tracking-normal focus:outline-none focus-visible:outline-none"
+                          />
+                          <button
+                            type="button"
+                            disabled={pairingBusy}
+                            onClick={() => void handleJoinPairCode()}
+                            className="pressable-touch min-h-[44px] min-w-[44px] cursor-pointer rounded-full border border-[var(--accent-mint-border)] bg-[var(--accent-mint-soft)] px-4 text-[13px] font-semibold text-[var(--accent-mint-text)] disabled:opacity-60"
+                          >
+                            Entrar
+                          </button>
+                        </div>
+                      )}
                     </div>
-                  )}
-                </div>
+                  );
+                })()
               )}
             </GroupedSection>
 

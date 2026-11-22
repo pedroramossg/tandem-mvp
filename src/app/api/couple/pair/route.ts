@@ -96,6 +96,8 @@ export async function POST(req: NextRequest) {
     return applyRefreshedCookies(parsed.response, auth);
   }
 
+  const action = "action" in parsed.data ? parsed.data.action : undefined;
+  const isRegenerate = action === "regenerate";
   const inviteCodeInput =
     "inviteCode" in parsed.data ? parsed.data.inviteCode : null;
 
@@ -115,6 +117,54 @@ export async function POST(req: NextRequest) {
       const callerCouple = callerCoupleRes.rows[0];
 
       if (callerCouple) {
+        if (isRegenerate) {
+          if (callerCouple.partner_b_id !== null) {
+            return {
+              ok: false,
+              status: 409,
+              error: "User is already paired in a couple",
+            };
+          }
+          if (callerCouple.partner_a_id !== auth.userId) {
+            return {
+              ok: false,
+              status: 403,
+              error: "Only the couple creator can regenerate the invite code",
+            };
+          }
+
+          const inviteCode = generateInviteCode();
+          const inviteCodeHash = sha256Hex(inviteCode);
+
+          await tx.query(
+            `
+            UPDATE couples
+            SET invite_code_hash = $1,
+                invite_code_preview = $2
+            WHERE id = $3
+            `,
+            [inviteCodeHash, inviteCode, callerCouple.id]
+          );
+
+          await writeAuditLog(
+            {
+              actorUserId: auth.userId,
+              action: "couple.pair.regenerated",
+              target: `couple:${callerCouple.id}`,
+              ipHash: signals.ipHash,
+            },
+            tx
+          );
+
+          return {
+            ok: true,
+            status: 200,
+            coupleId: callerCouple.id,
+            paired: false,
+            inviteCode,
+          };
+        }
+
         return {
           ok: false,
           status: 409,
@@ -142,11 +192,11 @@ export async function POST(req: NextRequest) {
 
         const inserted = await tx.query<{ id: string }>(
           `
-          INSERT INTO couples (invite_code_hash, partner_a_id)
-          VALUES ($1, $2)
+          INSERT INTO couples (invite_code_hash, partner_a_id, invite_code_preview)
+          VALUES ($1, $2, $3)
           RETURNING id
           `,
-          [inviteCodeHash, auth.userId]
+          [inviteCodeHash, auth.userId, inviteCode]
         );
         const coupleId = inserted.rows[0]?.id;
         if (!coupleId) {
@@ -230,7 +280,8 @@ export async function POST(req: NextRequest) {
       }>(
         `
         UPDATE couples
-        SET partner_b_id = $1
+        SET partner_b_id = $1,
+            invite_code_preview = NULL
         WHERE id = $2
         RETURNING id, partner_a_id, partner_b_id
         `,
