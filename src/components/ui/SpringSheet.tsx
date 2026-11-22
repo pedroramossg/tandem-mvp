@@ -355,8 +355,12 @@ export function SpringSheet({
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            transition={{ duration: 0.18, ease: "easeOut" }}
-            className="fixed inset-0 h-full w-full cursor-default bg-[var(--surface-scrim)] backdrop-blur-[2px]"
+            transition={
+              prefersReducedMotion
+                ? { duration: 0.01 }
+                : { duration: 0.24, ease: [0.32, 0.72, 0, 1] }
+            }
+            className="fixed inset-0 h-full w-full cursor-default bg-[var(--surface-scrim)] backdrop-blur-[3px]"
           />
 
           <motion.div
@@ -364,18 +368,27 @@ export function SpringSheet({
             style={{
               y,
               height: viewportHeight - largeTop + 80,
+              transformOrigin: "50% 100%",
             }}
-            initial={prefersReducedMotion ? { opacity: 0 } : undefined}
-            animate={prefersReducedMotion ? { opacity: 1 } : undefined}
+            initial={prefersReducedMotion ? { opacity: 0 } : { scale: 0.985 }}
+            animate={
+              prefersReducedMotion
+                ? { opacity: 1 }
+                : {
+                    scale: 1,
+                    transition: { type: "spring", duration: 0.34, bounce: 0.08 },
+                  }
+            }
             exit={
               prefersReducedMotion
                 ? { opacity: 0, transition: { duration: 0.16 } }
                 : {
                     y: dismissTop,
+                    scale: 0.985,
                     transition: { duration: 0.24, ease: [0.32, 0.72, 0, 1] },
                   }
             }
-            className="fixed inset-x-0 top-0 mx-auto flex w-full max-w-xl flex-col overflow-hidden rounded-t-[32px] border-t border-x border-[var(--border-hairline)] bg-[var(--surface-1)] shadow-[var(--shadow-sheet)]"
+            className="fixed inset-x-0 top-0 mx-auto flex w-full max-w-xl flex-col overflow-hidden rounded-t-[32px] border-t border-x border-[var(--border-hairline)] bg-[var(--surface-1)] shadow-[var(--shadow-sheet),inset_0_1px_0_var(--border-glass-highlight)]"
           >
             {/* Drag-to-dismiss touch handle scoped strictly to grabber/header */}
             <div
@@ -392,7 +405,7 @@ export function SpringSheet({
               onPointerMove={handlePointerMove}
               onPointerUp={handlePointerFinish}
               onPointerCancel={handlePointerFinish}
-              className="shrink-0 touch-none select-none"
+              className="glass-surface shrink-0 touch-none select-none"
             >
               <div
                 ref={grabberRef}
@@ -410,7 +423,7 @@ export function SpringSheet({
                 }}
                 className="flex min-h-[44px] w-full cursor-grab flex-col items-center justify-center px-4 pt-2 pb-1 active:cursor-grabbing"
               >
-                <span className="h-1.5 w-10 rounded-full bg-[var(--border-hairline-strong)]" />
+                <span className="h-1 w-9 rounded-full bg-[var(--border-hairline-strong)]/90" />
               </div>
 
               {(title || subtitle || headerAction) && (
