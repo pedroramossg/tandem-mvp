@@ -21,7 +21,7 @@ export interface AuthContext {
   sessionId: string;
   refreshedCookies?: {
     accessToken: string;
-    refreshToken: string;
+    refreshToken?: string;
   };
 }
 
@@ -409,6 +409,31 @@ export async function requireAuth(req: Request): Promise<AuthContext> {
         target: `session:${row.id}`,
         ipHash: signals.ipHash,
       });
+    }
+
+    const tokenAgeSec = Math.floor(Date.now() / 1000) - checked.payload.iat;
+    if (tokenAgeSec >= 3600) {
+      const remainingMs = new Date(row.expires_at).getTime() - Date.now();
+      if (remainingMs < 390 * 24 * 60 * 60 * 1000) {
+        await query(
+          `UPDATE sessions SET expires_at = $1 WHERE id = $2 AND revoked_at IS NULL`,
+          [new Date(Date.now() + REFRESH_TOKEN_TTL_SECONDS * 1000), row.id]
+        );
+      }
+
+      return {
+        userId: row.user_id,
+        coupleId: row.couple_id ?? null,
+        sessionId: row.id,
+        refreshedCookies: {
+          accessToken: signAccessToken({
+            userId: row.user_id,
+            coupleId: row.couple_id ?? null,
+            sessionId: row.id,
+          }),
+          ...(refreshToken ? { refreshToken } : {}),
+        },
+      };
     }
 
     return {

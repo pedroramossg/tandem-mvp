@@ -1,6 +1,6 @@
 import type { NextRequest } from "next/server";
-import { checkRateLimit } from "@/lib/cache/redis";
-import { withTransaction } from "@/lib/db/pool";
+import { checkRateLimit, delCacheKeys } from "@/lib/cache/redis";
+import { query, withTransaction } from "@/lib/db/pool";
 import {
   jsonNoStore,
   sanitizeUser,
@@ -21,16 +21,27 @@ import {
   setAuthCookies,
   sha256Hex,
   signAccessToken,
+  timingSafeEqualHex,
   timingSafeEqualSecret,
 } from "@/lib/security/session";
+import { getLocalDateInfo } from "@/lib/streak/engine";
 
 const REGISTER_LOCK_KEY = 746164656;
+
+interface UnpairedCoupleRow {
+  id: string;
+  invite_code_hash: string;
+  partner_a_id: string;
+  partner_b_id: string | null;
+}
 
 type RegisterTxOutcome =
   | {
       ok: true;
       user: PublicUserRow;
       sessionId: string;
+      coupleId: string | null;
+      partnerAId: string | null;
     }
   | {
       ok: false;
@@ -88,14 +99,38 @@ export async function POST(req: NextRequest) {
     return jsonNoStore({ error: "Registration unavailable" }, 503);
   }
 
-  if (!timingSafeEqualSecret(parsed.data.inviteSecret, expectedInviteSecret)) {
-    await writeAuditLog({
-      action: "auth.register.invalid_invite",
-      target: "auth/register",
-      ipHash: signals.ipHash,
-      metadata: { email: parsed.data.email },
-    });
-    return jsonNoStore({ error: "Invalid invite secret" }, 403);
+  const secretMatches = timingSafeEqualSecret(
+    parsed.data.inviteSecret,
+    expectedInviteSecret
+  );
+  let matchedInviteCoupleId: string | null = null;
+
+  if (!secretMatches) {
+    const candidateCode = parsed.data.inviteSecret
+      .trim()
+      .replace(/\s+/g, "")
+      .toUpperCase();
+    if (candidateCode.length >= 6 && /^[A-Z0-9-]+$/.test(candidateCode)) {
+      const candidateHash = sha256Hex(candidateCode);
+      const unpairedCouples = await query<UnpairedCoupleRow>(
+        `SELECT id, invite_code_hash, partner_a_id, partner_b_id FROM couples WHERE partner_b_id IS NULL`
+      );
+      for (const c of unpairedCouples.rows) {
+        if (timingSafeEqualHex(candidateHash, c.invite_code_hash)) {
+          matchedInviteCoupleId = c.id;
+        }
+      }
+    }
+
+    if (!matchedInviteCoupleId) {
+      await writeAuditLog({
+        action: "auth.register.invalid_invite",
+        target: "auth/register",
+        ipHash: signals.ipHash,
+        metadata: { email: parsed.data.email },
+      });
+      return jsonNoStore({ error: "Invalid invite secret" }, 403);
+    }
   }
 
   const passwordHash = await hashPassword(parsed.data.password);
@@ -141,6 +176,23 @@ export async function POST(req: NextRequest) {
         };
       }
 
+      let partnerAId: string | null = null;
+      if (matchedInviteCoupleId) {
+        const coupleLock = await tx.query<Pick<UnpairedCoupleRow, "id" | "partner_a_id" | "partner_b_id">>(
+          `SELECT id, partner_a_id, partner_b_id FROM couples WHERE id = $1 FOR UPDATE`,
+          [matchedInviteCoupleId]
+        );
+        const coupleRow = coupleLock.rows[0];
+        if (!coupleRow || coupleRow.partner_b_id !== null) {
+          return {
+            ok: false,
+            status: 409,
+            error: "Couple invite code is no longer available",
+          };
+        }
+        partnerAId = coupleRow.partner_a_id;
+      }
+
       const userInsert = await tx.query<PublicUserRow>(
         `
         INSERT INTO users (email, display_name, password_hash, timezone)
@@ -184,6 +236,22 @@ export async function POST(req: NextRequest) {
         throw new Error("Failed to create session record");
       }
 
+      if (matchedInviteCoupleId) {
+        await tx.query(
+          `UPDATE couples SET partner_b_id = $1, invite_code_preview = NULL WHERE id = $2`,
+          [user.id, matchedInviteCoupleId]
+        );
+        await writeAuditLog(
+          {
+            actorUserId: user.id,
+            action: "couple.pair.joined",
+            target: `couple:${matchedInviteCoupleId}`,
+            ipHash: signals.ipHash,
+          },
+          tx
+        );
+      }
+
       await writeAuditLog(
         {
           actorUserId: user.id,
@@ -195,23 +263,50 @@ export async function POST(req: NextRequest) {
         tx
       );
 
-      return { ok: true, user, sessionId };
+      return {
+        ok: true,
+        user,
+        sessionId,
+        coupleId: matchedInviteCoupleId ?? null,
+        partnerAId,
+      };
     });
 
     if (!outcome.ok) {
       return jsonNoStore({ error: outcome.error }, outcome.status);
     }
 
+    if (outcome.coupleId && outcome.partnerAId) {
+      try {
+        const localDate = getLocalDateInfo(outcome.user.timezone).localDate;
+        await delCacheKeys(
+          `today:${outcome.partnerAId}`,
+          `today:${outcome.partnerAId}:${localDate}`,
+          `feed:${outcome.coupleId}`,
+          `feed:${outcome.coupleId}:p1`
+        );
+      } catch (cacheErr) {
+        console.warn(
+          JSON.stringify(
+            redactSensitive({
+              type: "register_pair_cache_invalidation_error",
+              error: cacheErr,
+            })
+          )
+        );
+      }
+    }
+
     const accessToken = signAccessToken({
       userId: outcome.user.id,
-      coupleId: null,
+      coupleId: outcome.coupleId,
       sessionId: outcome.sessionId,
     });
 
     const res = jsonNoStore(
       {
         user: sanitizeUser(outcome.user),
-        coupleId: null,
+        coupleId: outcome.coupleId,
       },
       201
     );

@@ -3,8 +3,8 @@ import type { NextResponse } from "next/server";
 
 export const ACCESS_COOKIE_NAME = "tandem_access";
 export const REFRESH_COOKIE_NAME = "tandem_refresh";
-export const ACCESS_TOKEN_TTL_SECONDS = 15 * 60;
-export const REFRESH_TOKEN_TTL_SECONDS = 30 * 24 * 60 * 60;
+export const ACCESS_TOKEN_TTL_SECONDS = 30 * 24 * 60 * 60;
+export const REFRESH_TOKEN_TTL_SECONDS = 400 * 24 * 60 * 60;
 
 export const NO_STORE_HEADERS = {
   "Cache-Control": "private, no-store",
@@ -380,6 +380,22 @@ function extractClientIp(req: Request): string {
 }
 
 /**
+ * Normalizes mobile WebKit User-Agents so Mobile Safari and standalone Home Screen PWAs
+ * on the same OS major version produce a consistent signal without breaking desktop/test UAs.
+ */
+function normalizeUserAgentForSignal(rawUa: string): string {
+  if (/iPhone|iPad|iPod/i.test(rawUa) && /AppleWebKit/i.test(rawUa)) {
+    const major = rawUa.match(/CPU (?:iPhone )?OS ([\d_]+)/i)?.[1]?.split("_")[0] ?? "0";
+    return "ios-webkit:" + major;
+  }
+  if (/Android/i.test(rawUa) && /AppleWebKit/i.test(rawUa)) {
+    const major = rawUa.match(/Android\s+(\d+)/i)?.[1] ?? "0";
+    return "android-webkit:" + major;
+  }
+  return rawUa;
+}
+
+/**
  * Extracts client IP and User-Agent signal hashes from an incoming request.
  * Forwarded IP headers are ignored unless `TRUST_PROXY === "true"`.
  */
@@ -389,7 +405,8 @@ export function getRequestSignals(req: Request): {
   userAgentHash: string;
 } {
   const ip = extractClientIp(req);
-  const ua = (req.headers.get("user-agent")?.trim() || "unknown").slice(0, 512);
+  const rawUa = (req.headers.get("user-agent")?.trim() || "unknown").slice(0, 512);
+  const ua = normalizeUserAgentForSignal(rawUa);
 
   return {
     ip,

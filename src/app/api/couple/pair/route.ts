@@ -222,7 +222,7 @@ export async function POST(req: NextRequest) {
         };
       }
 
-      const normalizedCode = inviteCodeInput.trim().toUpperCase();
+      const normalizedCode = inviteCodeInput.trim().replace(/\s+/g, "").toUpperCase();
       const submittedHash = sha256Hex(normalizedCode);
 
       const allCouples = await tx.query<CoupleRow>(

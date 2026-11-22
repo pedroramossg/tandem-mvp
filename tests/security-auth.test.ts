@@ -1508,4 +1508,201 @@ describe("Zero-Trust Auth & Security", () => {
     );
     expect(pairedRegenRes.status).toBe(409);
   });
+
+  it("allows POST /api/auth/register with a valid unpaired couple inviteCode, sets partner_b_id, clears preview, and returns 403 for bad codes", async () => {
+    const inviteCode = "F5CD9C7E84505158";
+    const inviteCodeHash = sha256Hex(inviteCode);
+
+    // 1. Bad invite code still returns 403
+    mockQuery.mockResolvedValueOnce({
+      rows: [
+        {
+          id: "c-unpaired-1",
+          invite_code_hash: inviteCodeHash,
+          partner_a_id: "u1",
+          partner_b_id: null,
+        },
+      ],
+    });
+    mockQuery.mockResolvedValueOnce({ rows: [] }); // writeAuditLog
+    const badCodeRes = await registerPost(
+      new NextRequest("http://localhost:3000/api/auth/register", {
+        method: "POST",
+        headers: {
+          origin: "http://localhost:3000",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          email: "ana@tandem.app",
+          displayName: "Ana",
+          password: "StrongPassword!2026",
+          inviteSecret: "WRONG000CODE1111",
+        }),
+      })
+    );
+    expect(badCodeRes.status).toBe(403);
+
+    // 2. Valid unpaired couple invite code (with whitespace & lowercase) registers and pairs user
+    mockQuery.mockResolvedValueOnce({
+      rows: [
+        {
+          id: "c-unpaired-1",
+          invite_code_hash: inviteCodeHash,
+          partner_a_id: "u1",
+          partner_b_id: null,
+        },
+      ],
+    });
+
+    const txCalls: Array<{ sql: string; params?: unknown[] }> = [];
+    mockWithTransaction.mockImplementationOnce(async (fn) =>
+      fn({
+        query: vi.fn(async (sql: string, params?: unknown[]) => {
+          txCalls.push({ sql, params });
+          if (sql.includes("SELECT id FROM users FOR UPDATE")) {
+            return { rows: [{ id: "u1" }] };
+          }
+          if (sql.includes("SELECT id FROM users WHERE email")) {
+            return { rows: [] };
+          }
+          if (sql.includes("FROM couples WHERE id = $1 FOR UPDATE")) {
+            return {
+              rows: [
+                {
+                  id: "c-unpaired-1",
+                  partner_a_id: "u1",
+                  partner_b_id: null,
+                },
+              ],
+            };
+          }
+          if (sql.includes("INSERT INTO users")) {
+            return {
+              rows: [
+                {
+                  id: "u-partner-b",
+                  email: "ana@tandem.app",
+                  display_name: "Ana",
+                  avatar_url: null,
+                  timezone: "America/Sao_Paulo",
+                  daily_water_goal_ml: 2000,
+                  daily_kcal_target: null,
+                  notification_prefs: {},
+                  onboarding_completed: false,
+                  created_at: new Date().toISOString(),
+                },
+              ],
+            };
+          }
+          if (sql.includes("INSERT INTO sessions")) {
+            return { rows: [{ id: "sess-b" }] };
+          }
+          return { rows: [] };
+        }),
+      })
+    );
+
+    const goodCodeRes = await registerPost(
+      new NextRequest("http://localhost:3000/api/auth/register", {
+        method: "POST",
+        headers: {
+          origin: "http://localhost:3000",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          email: "ana@tandem.app",
+          displayName: "Ana",
+          password: "StrongPassword!2026",
+          inviteSecret: "  f5cd 9c7e 8450 5158  ",
+        }),
+      })
+    );
+    expect(goodCodeRes.status).toBe(201);
+    const goodCodeJson = await goodCodeRes.json();
+    expect(goodCodeJson.user.id).toBe("u-partner-b");
+    expect(goodCodeJson.coupleId).toBe("c-unpaired-1");
+    expect(goodCodeRes.cookies.get(ACCESS_COOKIE_NAME)?.httpOnly).toBe(true);
+    expect(goodCodeRes.cookies.get(REFRESH_COOKIE_NAME)?.httpOnly).toBe(true);
+
+    const updateCoupleCall = txCalls.find((c) => c.sql.includes("UPDATE couples"));
+    expect(updateCoupleCall).toBeTruthy();
+    expect(updateCoupleCall?.sql).toContain("partner_b_id = $1");
+    expect(updateCoupleCall?.sql).toContain("invite_code_preview = NULL");
+    expect(updateCoupleCall?.params).toEqual(["u-partner-b", "c-unpaired-1"]);
+    expect(mockDelCacheKeys).toHaveBeenCalled();
+  });
+
+  it("normalizes iOS Safari and Standalone PWA User-Agents to the same userAgentHash while isolating EvilScraper/9.9", () => {
+    const safariUa =
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1";
+    const pwaUa =
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148";
+
+    const safariSignals = getRequestSignals(
+      new NextRequest("http://localhost:3000/api/auth/me", {
+        headers: { "user-agent": safariUa },
+      })
+    );
+    const pwaSignals = getRequestSignals(
+      new NextRequest("http://localhost:3000/api/auth/me", {
+        headers: { "user-agent": pwaUa },
+      })
+    );
+    const evilSignals = getRequestSignals(
+      new NextRequest("http://localhost:3000/api/auth/me", {
+        headers: { "user-agent": "EvilScraper/9.9" },
+      })
+    );
+
+    expect(safariSignals.userAgentHash).toBe(pwaSignals.userAgentHash);
+    expect(safariSignals.userAgentHash).not.toBe(evilSignals.userAgentHash);
+    expect(evilSignals.userAgentHash).toBe(hashSignal("EvilScraper/9.9"));
+  });
+
+  it("sliding-extends active session and refreshes cookies when access token is >= 1 hour old", async () => {
+    vi.useFakeTimers();
+    const t0 = new Date("2026-11-22T12:00:00.000Z");
+    vi.setSystemTime(t0);
+
+    const token = signAccessToken(
+      { userId: "u1", coupleId: "c1", sessionId: "s-slide" },
+      TEST_SESSION_SECRET
+    );
+
+    // Advance 2 hours
+    vi.setSystemTime(new Date(t0.getTime() + 2 * 3600 * 1000));
+
+    mockQuery.mockResolvedValueOnce({
+      rows: [
+        {
+          id: "s-slide",
+          user_id: "u1",
+          ip_hash: hashSignal("untrusted-client"),
+          user_agent_hash: hashSignal("TandemPWA/1.0"),
+          expires_at: new Date(Date.now() + 100 * 24 * 60 * 60 * 1000).toISOString(),
+          revoked_at: null,
+          couple_id: "c1",
+        },
+      ],
+    });
+    mockQuery.mockResolvedValueOnce({ rows: [] }); // UPDATE sessions SET expires_at
+
+    const auth = await requireAuth(
+      new NextRequest("http://localhost:3000/api/auth/me", {
+        headers: {
+          "user-agent": "TandemPWA/1.0",
+          cookie: `${ACCESS_COOKIE_NAME}=${token}; ${REFRESH_COOKIE_NAME}=existing-refresh`,
+        },
+      })
+    );
+
+    expect(auth.userId).toBe("u1");
+    expect(auth.refreshedCookies?.accessToken).toBeTruthy();
+    expect(auth.refreshedCookies?.refreshToken).toBe("existing-refresh");
+    expect(mockQuery).toHaveBeenCalledWith(
+      expect.stringContaining("UPDATE sessions SET expires_at = $1"),
+      [expect.any(Date), "s-slide"]
+    );
+    vi.useRealTimers();
+  });
 });
