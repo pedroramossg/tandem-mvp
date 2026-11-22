@@ -15,7 +15,7 @@ import { triggerHaptic } from "@/lib/haptics";
 
 type AuthMode = "login" | "register";
 
-const SPLASH_DURATION_MS = 1050;
+const SPLASH_DURATION_MS = 2100;
 
 function mapAuthError(rawError: string | undefined, mode: AuthMode): string {
   if (!rawError) {
@@ -90,6 +90,19 @@ export default function LoginPage() {
   }, [prefersReducedMotion]);
 
   const isSplashVisible = showSplash && !prefersReducedMotion;
+
+  useEffect(() => {
+    if (!isSplashVisible) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Enter" || event.key === "Escape") {
+        event.preventDefault();
+        triggerHaptic("light");
+        setShowSplash(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isSplashVisible]);
 
   const dismissSplash = () => {
     triggerHaptic("light");
@@ -201,14 +214,14 @@ export default function LoginPage() {
             aria-label="Pular tela de abertura"
             onClick={dismissSplash}
             onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === " ") {
+              if (e.key === "Enter" || e.key === " " || e.key === "Escape") {
                 e.preventDefault();
                 dismissSplash();
               }
             }}
             initial={{ opacity: 1, scale: 1, filter: "blur(0px)" }}
-            exit={{ opacity: 0, scale: 1.04, filter: "blur(10px)" }}
-            transition={{ duration: 0.34, ease: [0.22, 1, 0.36, 1] }}
+            exit={{ opacity: 0, scale: 1.03, filter: "blur(10px)" }}
+            transition={{ duration: 0.42, ease: [0.22, 1, 0.36, 1] }}
             className="fixed inset-0 z-50 flex cursor-pointer flex-col items-center justify-center bg-[var(--bg-canvas)] px-6 select-none"
           >
             <div
@@ -217,43 +230,43 @@ export default function LoginPage() {
               style={{ backgroundImage: "var(--halo-ambient)" }}
             />
 
-            <motion.div
-              initial={{ opacity: 0, scale: 0.9, y: 8 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              transition={{ duration: 0.42, ease: [0.22, 1, 0.36, 1] }}
-              className="relative z-10 flex flex-col items-center text-center"
-            >
-              <div className="liquid-glass-lens relative flex h-44 w-44 items-center justify-center rounded-full">
-                <div
-                  aria-hidden="true"
-                  className="pointer-events-none absolute inset-2 rounded-full opacity-35"
-                  style={{ background: "var(--grad-01)" }}
-                />
+            <div className="relative z-10 flex flex-col items-center text-center">
+              <motion.div
+                initial={{ opacity: 0, scale: 0.92, y: 8 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                transition={{ duration: 0.48, ease: [0.22, 1, 0.36, 1] }}
+              >
                 <ApolloMascot
                   state="laugh_wave"
-                  size={136}
+                  size={148}
                   priority
-                  moodGlow="mint"
                 />
-              </div>
+              </motion.div>
 
-              <span className="mt-6 text-[34px] font-bold leading-none tracking-[-0.04em] text-[var(--text-primary)]">
+              <motion.span
+                initial={{
+                  opacity: 0,
+                  y: 10,
+                  scale: 0.96,
+                  filter: "blur(6px)",
+                }}
+                animate={{
+                  opacity: 1,
+                  y: 0,
+                  scale: 1,
+                  filter: "blur(0px)",
+                }}
+                transition={{
+                  delay: 0.16,
+                  type: "spring",
+                  stiffness: 260,
+                  damping: 24,
+                }}
+                className="mt-5 text-[36px] font-bold leading-none tracking-[-0.04em] text-[var(--text-primary)]"
+              >
                 Tandem
-              </span>
-              <span className="mt-2 text-[13px] font-medium text-[var(--text-secondary)]">
-                Dieta, treino e consistência a dois
-              </span>
-
-              <div className="mt-7 h-1.5 w-36 overflow-hidden rounded-full bg-[var(--surface-3)]">
-                <motion.div
-                  initial={{ width: "0%" }}
-                  animate={{ width: "100%" }}
-                  transition={{ duration: 0.95, ease: [0.22, 1, 0.36, 1] }}
-                  className="h-full rounded-full"
-                  style={{ background: "var(--grad-progress)" }}
-                />
-              </div>
-            </motion.div>
+              </motion.span>
+            </div>
           </motion.div>
         )}
       </AnimatePresence>

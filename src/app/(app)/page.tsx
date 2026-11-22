@@ -479,6 +479,16 @@ export default function HojePage() {
             partner={data.streak.partner}
             coupleStreak={data.streak.coupleStreak}
             weekDays={data.streak.weekDays ?? []}
+            todaySummary={{
+              loggedSlotsCount: data.diet.loggedSlotsCount,
+              totalSlots,
+              workoutDone:
+                Boolean(finishedToday) || data.completion.workoutCompleted,
+              workoutLabel:
+                finishedToday?.title ?? firstScheduledDay?.label ?? null,
+              waterMl: data.water.totalMl,
+              waterGoalMl: data.water.goalMl,
+            }}
           />
         </motion.div>
 

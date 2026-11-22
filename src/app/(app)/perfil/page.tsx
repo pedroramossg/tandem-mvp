@@ -1,5 +1,6 @@
 "use client";
 
+import { motion, useReducedMotion } from "motion/react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
 import {
@@ -11,6 +12,7 @@ import {
   waitForServiceWorkerReady,
 } from "@/app/(auth)/onboarding/onboarding-helpers";
 import { ApolloMascot } from "@/components/apollo/ApolloMascot";
+import { AnimatedNumber } from "@/components/ui/AnimatedNumber";
 import { AppIcon } from "@/components/ui/AppIcon";
 import { GroupedRow, GroupedSection } from "@/components/ui/GroupedSection";
 import { SkeletonCard } from "@/components/ui/Skeleton";
@@ -32,15 +34,59 @@ import {
 import { triggerHaptic } from "@/lib/haptics";
 import type {
   DietDayResponse,
+  HabitDayRecord,
   MeProfileResponse,
   WorkoutRoutineResponse,
 } from "@/lib/types/app";
 
 const DEFAULT_MEAL_REMINDERS = ["09:00", "12:30", "16:00", "20:00"];
 const HH_MM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
+const CALENDAR_WEEKDAYS = ["D", "S", "T", "Q", "Q", "S", "S"] as const;
+
+function buildFallbackMonthHabitDays(): HabitDayRecord[] {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = now.getMonth();
+  const todayDay = now.getDate();
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+
+  return Array.from({ length: daysInMonth }, (_, idx) => {
+    const dayNumber = idx + 1;
+    const mm = String(month + 1).padStart(2, "0");
+    const dd = String(dayNumber).padStart(2, "0");
+    return {
+      date: `${year}-${mm}-${dd}`,
+      label: dd,
+      dayNumber,
+      completed: false,
+      isToday: dayNumber === todayDay,
+    };
+  });
+}
+
+function getMonthHeaderAndOffset(days: HabitDayRecord[], tz: string) {
+  const firstDate = days[0]?.date;
+  if (!firstDate) {
+    return { monthLabel: "Mês atual", leadingEmptyCount: 0 };
+  }
+  try {
+    const parsed = new Date(`${firstDate}T12:00:00Z`);
+    const leadingEmptyCount = parsed.getUTCDay();
+    const formatted = new Intl.DateTimeFormat("pt-BR", {
+      month: "long",
+      year: "numeric",
+      timeZone: tz || "UTC",
+    }).format(parsed);
+    const monthLabel = formatted.charAt(0).toUpperCase() + formatted.slice(1);
+    return { monthLabel, leadingEmptyCount };
+  } catch {
+    return { monthLabel: "Mês atual", leadingEmptyCount: 0 };
+  }
+}
 
 export default function PerfilPage() {
   const router = useRouter();
+  const prefersReducedMotion = Boolean(useReducedMotion());
   const [loading, setLoading] = useState(true);
   const [profile, setProfile] = useState<MeProfileResponse | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
@@ -719,6 +765,257 @@ export default function PerfilPage() {
           </div>
         ) : profile ? (
           <>
+            {(() => {
+              const calendarDays =
+                profile.habitDays && profile.habitDays.length > 0
+                  ? profile.habitDays
+                  : buildFallbackMonthHabitDays();
+              const completedDaysCount = calendarDays.filter(
+                (d) => d.completed
+              ).length;
+              const { monthLabel, leadingEmptyCount } = getMonthHeaderAndOffset(
+                calendarDays,
+                profile.user.timezone
+              );
+              const coupleStreakValue = profile.couple?.coupleStreak ?? 0;
+              const partnerName = profile.couple?.paired
+                ? profile.couple.partner?.displayName?.trim() || "Seu par"
+                : null;
+              const displayWaterGoal =
+                waterGoalMl.trim() || String(profile.user.dailyWaterGoalMl || 2000);
+
+              const bobTransition = (duration: number, delay: number) =>
+                prefersReducedMotion
+                  ? undefined
+                  : {
+                      duration,
+                      delay,
+                      repeat: Infinity,
+                      repeatType: "mirror" as const,
+                      ease: "easeInOut" as const,
+                    };
+
+              return (
+                <>
+                  {/* Soft Halo Hero */}
+                  <section
+                    aria-label="Resumo do perfil"
+                    className="relative overflow-hidden rounded-[28px] border border-[var(--border-hairline)] bg-[var(--surface-2)] px-4 pb-6 pt-7 text-center"
+                  >
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0"
+                      style={{ backgroundImage: "var(--halo-ambient)" }}
+                    />
+
+                    <div className="relative z-10 flex flex-col items-center">
+                      {/* Orbiting Top Pills */}
+                      <div className="mb-4 flex flex-wrap items-center justify-center gap-2">
+                        <motion.span
+                          animate={
+                            prefersReducedMotion ? undefined : { y: [0, -4, 0] }
+                          }
+                          transition={bobTransition(3.4, 0)}
+                          className="inline-flex items-center gap-1.5 rounded-full border border-[var(--accent-mint-border)] bg-[var(--accent-mint-soft)] px-3 py-1 text-[12px] font-semibold text-[var(--accent-mint-text)] shadow-sm"
+                        >
+                          <AppIcon name="flame" filled size={13} />
+                          <span className="font-lcd">
+                            {coupleStreakValue} dias no Tandem
+                          </span>
+                        </motion.span>
+
+                        <motion.span
+                          animate={
+                            prefersReducedMotion ? undefined : { y: [0, 3, 0] }
+                          }
+                          transition={bobTransition(3.8, 0.4)}
+                          className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-1)]/90 px-3 py-1 text-[12px] font-semibold text-[var(--text-primary)] shadow-sm"
+                        >
+                          <AppIcon
+                            name="drop"
+                            filled
+                            size={13}
+                            className="text-[var(--accent-mint-text)]"
+                          />
+                          <span className="font-lcd">
+                            Água {displayWaterGoal}ml
+                          </span>
+                        </motion.span>
+                      </div>
+
+                      {/* Centered Avatar + Floating Camera Badge + Apollo Mascot */}
+                      <div className="relative inline-flex items-center justify-center">
+                        <div
+                          aria-hidden="true"
+                          className="pointer-events-none absolute -inset-4 rounded-full opacity-45 blur-xl"
+                          style={{ background: "var(--grad-01)" }}
+                        />
+
+                        <label className="relative inline-flex cursor-pointer items-center justify-center rounded-full">
+                          <UserAvatar
+                            src={profile.user.avatarUrl}
+                            name={profile.user.displayName}
+                            size={96}
+                            ring="mint"
+                          />
+                          <span
+                            aria-hidden="true"
+                            className="absolute -bottom-1 -right-1 flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border-hairline-strong)] bg-[var(--surface-1)] text-[var(--text-primary)] shadow-md"
+                          >
+                            <AppIcon name="camera" size={16} />
+                          </span>
+                          <input
+                            type="file"
+                            accept="image/jpeg,image/png,image/webp,image/avif"
+                            aria-label="Alterar foto de perfil"
+                            disabled={avatarBusy}
+                            onChange={(e) => void handleAvatarUpload(e)}
+                            className="sr-only focus-visible:outline-none"
+                          />
+                        </label>
+
+                        <motion.div
+                          animate={
+                            prefersReducedMotion ? undefined : { y: [0, -3, 0] }
+                          }
+                          transition={bobTransition(3.1, 0.2)}
+                          className="pointer-events-none absolute -right-10 -top-2"
+                        >
+                          <ApolloMascot state="fire" size={44} decorative />
+                        </motion.div>
+                      </div>
+
+                      <h2 className="mt-4 text-[22px] font-bold tracking-[-0.02em] text-[var(--text-primary)]">
+                        {profile.user.displayName}
+                      </h2>
+                      <p className="mt-0.5 text-[13px] text-[var(--text-secondary)]">
+                        {profile.user.email}
+                      </p>
+
+                      {/* Orbiting Bottom Pills */}
+                      <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                        <motion.span
+                          animate={
+                            prefersReducedMotion ? undefined : { y: [0, -3, 0] }
+                          }
+                          transition={bobTransition(3.6, 0.25)}
+                          className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-3)] px-3 py-1 text-[12px] font-semibold text-[var(--text-primary)]"
+                        >
+                          <AppIcon name="user" size={12} />
+                          <span>{profile.user.displayName}</span>
+                        </motion.span>
+
+                        {partnerName && (
+                          <motion.span
+                            animate={
+                              prefersReducedMotion ? undefined : { y: [0, 3, 0] }
+                            }
+                            transition={bobTransition(4.0, 0.5)}
+                            className="inline-flex items-center gap-1.5 rounded-full border border-[var(--accent-violet)]/30 bg-[var(--accent-violet-soft)] px-3 py-1 text-[12px] font-semibold text-[var(--accent-violet)]"
+                          >
+                            <AppIcon name="heart" filled size={12} />
+                            <span>{partnerName}</span>
+                          </motion.span>
+                        )}
+                      </div>
+                    </div>
+                  </section>
+
+                  {/* Habit Consistency Calendar Card */}
+                  <section
+                    aria-label="Meus hábitos e consistência do mês"
+                    className="opal-ambient-card space-y-4 p-4 sm:p-5"
+                  >
+                    <div className="flex items-center justify-between gap-3">
+                      <div>
+                        <p className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-secondary)]">
+                          Meus hábitos
+                        </p>
+                        <h3 className="mt-0.5 text-[17px] font-bold text-[var(--text-primary)]">
+                          {monthLabel}
+                        </h3>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-3)] px-3 py-1.5">
+                        <AppIcon
+                          name="calendar"
+                          filled
+                          size={14}
+                          className="text-[var(--accent-mint-text)]"
+                        />
+                        <span className="font-lcd text-[13px] font-bold text-[var(--text-primary)]">
+                          <AnimatedNumber value={completedDaysCount} /> /{" "}
+                          {calendarDays.length}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="mb-2 grid grid-cols-7 gap-1.5 text-center">
+                        {CALENDAR_WEEKDAYS.map((weekday, idx) => (
+                          <span
+                            key={`wd-${idx}`}
+                            className="text-[11px] font-semibold text-[var(--text-muted)]"
+                          >
+                            {weekday}
+                          </span>
+                        ))}
+                      </div>
+
+                      <div className="grid grid-cols-7 gap-1.5">
+                        {Array.from({ length: leadingEmptyCount }, (_, idx) => (
+                          <span
+                            key={`empty-${idx}`}
+                            aria-hidden="true"
+                            className="h-9 w-full"
+                          />
+                        ))}
+
+                        {calendarDays.map((day, idx) => (
+                          <motion.div
+                            key={day.date}
+                            initial={
+                              prefersReducedMotion
+                                ? false
+                                : { opacity: 0, scale: 0.84 }
+                            }
+                            animate={{ opacity: 1, scale: 1 }}
+                            transition={
+                              prefersReducedMotion
+                                ? { duration: 0 }
+                                : {
+                                    duration: 0.22,
+                                    delay: Math.min(idx * 0.012, 0.36),
+                                    ease: [0.22, 1, 0.36, 1],
+                                  }
+                            }
+                            title={`${day.date}${day.completed ? " · Concluído" : ""}`}
+                            className="flex items-center justify-center"
+                          >
+                            <span
+                              className={`font-lcd flex h-9 w-9 items-center justify-center rounded-full text-[12px] font-semibold transition-colors ${
+                                day.completed
+                                  ? "bg-[var(--accent-mint)] text-[var(--accent-solid-fg)] shadow-sm"
+                                  : day.isToday
+                                    ? "border-2 border-[var(--accent-mint-border)] bg-[var(--accent-mint-soft)] text-[var(--accent-mint-text)]"
+                                    : "border border-[var(--border-hairline)] bg-[var(--surface-3)]/55 text-[var(--text-secondary)]"
+                              }`}
+                            >
+                              {day.completed ? (
+                                <AppIcon name="check" size={14} />
+                              ) : (
+                                day.dayNumber
+                              )}
+                            </span>
+                          </motion.div>
+                        ))}
+                      </div>
+                    </div>
+                  </section>
+                </>
+              );
+            })()}
+
             {/* Account & Couple Pairing */}
             <GroupedSection title="Conta e Casal">
               <div className="flex items-center gap-3.5 px-4 py-4">
@@ -726,19 +1023,19 @@ export default function PerfilPage() {
                   <UserAvatar
                     src={profile.user.avatarUrl}
                     name={profile.user.displayName}
-                    size={64}
+                    size={56}
                     ring="mint"
                   />
                   <span
                     aria-hidden="true"
-                    className="absolute -bottom-1 -right-1 flex h-7 w-7 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--surface-2)] text-[var(--text-primary)] shadow-sm"
+                    className="absolute -bottom-1 -right-1 flex h-6 w-6 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--surface-2)] text-[var(--text-primary)] shadow-sm"
                   >
-                    <AppIcon name="camera" size={13} />
+                    <AppIcon name="camera" size={12} />
                   </span>
                   <input
                     type="file"
                     accept="image/jpeg,image/png,image/webp,image/avif"
-                    aria-label="Alterar foto de perfil"
+                    aria-label="Trocar foto de perfil"
                     disabled={avatarBusy}
                     onChange={(e) => void handleAvatarUpload(e)}
                     className="sr-only focus-visible:outline-none"
@@ -746,14 +1043,14 @@ export default function PerfilPage() {
                 </label>
 
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-[16px] font-semibold text-[var(--text-primary)]">
+                  <p className="truncate text-[15px] font-semibold text-[var(--text-primary)]">
                     {profile.user.displayName}
                   </p>
-                  <p className="truncate text-[13px] text-[var(--text-secondary)]">
+                  <p className="truncate text-[12px] text-[var(--text-secondary)]">
                     {profile.user.email}
                   </p>
                   <div className="mt-2 flex flex-wrap items-center gap-2">
-                    <label className="pressable-touch inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-3)] px-3 text-[12px] font-semibold text-[var(--text-primary)]">
+                    <label className="pressable-touch inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-3)] px-3.5 text-[12px] font-semibold text-[var(--text-primary)]">
                       <AppIcon name="camera" size={13} />
                       <span>
                         {avatarBusy ? "Enviando..." : "Alterar foto"}
@@ -772,7 +1069,7 @@ export default function PerfilPage() {
                         type="button"
                         disabled={avatarBusy}
                         onClick={() => void handleRemoveAvatar()}
-                        className="inline-flex min-h-[36px] cursor-pointer items-center rounded-full px-2.5 text-[12px] font-medium text-[var(--text-secondary)] hover:text-[var(--status-danger)] disabled:opacity-50"
+                        className="inline-flex min-h-[44px] cursor-pointer items-center rounded-full px-3 text-[12px] font-medium text-[var(--text-secondary)] hover:text-[var(--status-danger)] disabled:opacity-50"
                       >
                         Remover
                       </button>
@@ -780,7 +1077,7 @@ export default function PerfilPage() {
                   </div>
                 </div>
 
-                <ApolloMascot state="blink" size={56} decorative />
+                <ApolloMascot state="blink" size={48} decorative />
               </div>
 
               {profile.couple?.paired && profile.couple.partner ? (
