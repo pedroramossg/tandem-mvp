@@ -10,10 +10,10 @@ import {
 } from "@/lib/security/magic-bytes";
 
 const SAFE_STORAGE_KEY_RE = /^[a-z0-9][a-z0-9._-]{0,127}$/i;
-const MAX_INPUT_PIXELS = 40_000_000;
+const MAX_INPUT_PIXELS = 60_000_000;
 const MAX_DIMENSION_PX = 1600;
 const WEBP_QUALITY = 82;
-const S3_TIMEOUT_MS = 15_000;
+const S3_TIMEOUT_MS = 10_000;
 
 export interface StorageAdapter {
   put(key: string, data: Buffer, contentType: string): Promise<void>;
@@ -256,8 +256,10 @@ export class S3StorageAdapter implements StorageAdapter {
     });
 
     if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
       throw new Error(`S3 upload failed with HTTP ${res.status}`);
     }
+    await res.body?.cancel().catch(() => undefined);
   }
 
   async get(key: string): Promise<Buffer | null> {
@@ -272,9 +274,11 @@ export class S3StorageAdapter implements StorageAdapter {
     });
 
     if (res.status === 404) {
+      await res.body?.cancel().catch(() => undefined);
       return null;
     }
     if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
       throw new Error(`S3 fetch failed with HTTP ${res.status}`);
     }
     return Buffer.from(await res.arrayBuffer());

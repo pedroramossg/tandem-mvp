@@ -17,11 +17,15 @@ import {
   getLocalDateInfo,
   normalizeDateString,
   safeInvalidateTodayCache,
+  shiftLocalDate,
   validateCouplePhotoUrl,
   type AtomicStreakCheckInResult,
   type EvaluatedDayCompletion,
 } from "@/lib/streak/engine";
-import { safeInvalidateFeedCache } from "@/lib/social/feed-helpers";
+import {
+  safeEnqueueFeedPostPush,
+  safeInvalidateFeedCache,
+} from "@/lib/social/feed-helpers";
 
 const createMealLogSchema = z
   .object({
@@ -88,6 +92,12 @@ type PostOutcome =
       status: 200 | 201;
       deduplicated: boolean;
       sharedToFeed: boolean;
+      feedNotification: {
+        postId: string;
+        partnerId: string | null;
+        authorName: string;
+        preview: string;
+      } | null;
       log: ReturnType<typeof serializeMealLog>;
       localDate: string;
       completion: EvaluatedDayCompletion;
@@ -646,8 +656,17 @@ export async function POST(req: NextRequest) {
         throw new Error("Failed to persist meal log");
       }
 
+      let pendingFeedPost: {
+        postId: string;
+        partnerId: string | null;
+        authorName: string;
+        preview: string;
+      } | null = null;
+
       if (!deduplicated && parsed.data.shareToFeed) {
-        await tx.query(
+        const feedCaption =
+          parsed.data.caption ?? customTitle ?? optionTitle ?? "Refeição registrada";
+        const feedRes = await tx.query<{ id: string }>(
           `
           INSERT INTO feed_posts (
             couple_id,
@@ -659,12 +678,13 @@ export async function POST(req: NextRequest) {
             metadata_json
           )
           VALUES ($1, $2, 'meal', $3, $4, $5, $6::jsonb)
+          RETURNING id
           `,
           [
             coupleId,
             auth.userId,
             row.id,
-            parsed.data.caption ?? customTitle ?? optionTitle ?? "Refeição registrada",
+            feedCaption,
             photoCheck.value,
             JSON.stringify({
               slotId: resolvedSlotId,
@@ -673,6 +693,34 @@ export async function POST(req: NextRequest) {
             }),
           ]
         );
+
+        const authorRes = await tx.query<{
+          display_name: string;
+          partner_id: string | null;
+        }>(
+          `
+          SELECT
+            u.display_name,
+            CASE
+              WHEN c.partner_a_id = $1 THEN c.partner_b_id
+              ELSE c.partner_a_id
+            END AS partner_id
+          FROM users u
+          INNER JOIN couples c
+            ON c.id = $2
+           AND (c.partner_a_id = u.id OR c.partner_b_id = u.id)
+          WHERE u.id = $1
+          LIMIT 1
+          `,
+          [auth.userId, coupleId]
+        );
+
+        pendingFeedPost = {
+          postId: feedRes.rows[0]?.id ?? row.id,
+          partnerId: authorRes.rows[0]?.partner_id ?? null,
+          authorName: authorRes.rows[0]?.display_name ?? "Seu par",
+          preview: feedCaption,
+        };
       }
 
       const completion = await evaluateUserDayCompletion(
@@ -689,11 +737,16 @@ export async function POST(req: NextRequest) {
         });
       }
 
+      if (pendingFeedPost && !pendingFeedPost.partnerId && streak?.partnerId) {
+        pendingFeedPost.partnerId = streak.partnerId;
+      }
+
       return {
         ok: true,
         status: deduplicated ? 200 : 201,
         deduplicated,
         sharedToFeed: !deduplicated && Boolean(parsed.data.shareToFeed),
+        feedNotification: pendingFeedPost,
         log: serializeMealLog(row),
         localDate: dateInfo.localDate,
         completion,
@@ -711,6 +764,17 @@ export async function POST(req: NextRequest) {
     await safeInvalidateTodayCache(auth.userId, outcome.localDate);
     if (outcome.sharedToFeed) {
       await safeInvalidateFeedCache(coupleId);
+    }
+    if (outcome.feedNotification?.partnerId) {
+      await safeEnqueueFeedPostPush({
+        partnerId: outcome.feedNotification.partnerId,
+        coupleId,
+        postId: outcome.feedNotification.postId,
+        authorId: auth.userId,
+        authorName: outcome.feedNotification.authorName,
+        postType: "meal",
+        preview: outcome.feedNotification.preview,
+      });
     }
     if (outcome.streak?.partnerId && outcome.streak.partnerLocalDate) {
       await safeInvalidateTodayCache(
@@ -753,6 +817,9 @@ type DeleteOutcome =
       id: string;
       loggedDate: string;
       localDate: string;
+      partnerId: string | null;
+      partnerLocalDate: string | null;
+      streakRolledBack: boolean;
     }
   | {
       ok: false;
@@ -831,18 +898,155 @@ export async function DELETE(req: NextRequest) {
         `SELECT timezone FROM users WHERE id = $1 LIMIT 1`,
         [auth.userId]
       );
-      const localDate = getLocalDateInfo(userRes.rows[0]?.timezone).localDate;
+      const dateInfo = getLocalDateInfo(userRes.rows[0]?.timezone);
+      const localDate = dateInfo.localDate;
+      const loggedDate = normalizeDateString(existing.logged_date) ?? localDate;
 
       await tx.query(
         `DELETE FROM meal_logs WHERE id = $1 AND user_id = $2`,
         [logId, auth.userId]
       );
 
+      let streakRolledBack = false;
+      let partnerId: string | null = null;
+      let partnerLocalDate: string | null = null;
+
+      if (loggedDate === localDate) {
+        const completionNow = await evaluateUserDayCompletion(
+          tx,
+          auth.userId,
+          dateInfo
+        );
+
+        if (!completionNow.completed) {
+          let coupleRow: {
+            id: string;
+            partner_a_id: string;
+            partner_b_id: string | null;
+            couple_streak: number;
+            last_both_completed_date: string | Date | null;
+          } | null = null;
+
+          if (auth.coupleId) {
+            const coupleRes = await tx.query<{
+              id: string;
+              partner_a_id: string;
+              partner_b_id: string | null;
+              couple_streak: number;
+              last_both_completed_date: string | Date | null;
+            }>(
+              `
+              SELECT
+                id,
+                partner_a_id,
+                partner_b_id,
+                couple_streak,
+                last_both_completed_date::text AS last_both_completed_date
+              FROM couples
+              WHERE id = $1
+              FOR UPDATE
+              `,
+              [auth.coupleId]
+            );
+            coupleRow = coupleRes.rows[0] ?? null;
+          }
+
+          const streakRes = await tx.query<{
+            user_id: string;
+            current_streak: number;
+            freeze_tokens: number;
+            last_completed_date: string | Date | null;
+          }>(
+            `
+            SELECT
+              user_id,
+              current_streak,
+              freeze_tokens,
+              last_completed_date::text AS last_completed_date
+            FROM user_streaks
+            WHERE user_id = $1
+            FOR UPDATE
+            `,
+            [auth.userId]
+          );
+
+          const streakRow = streakRes.rows[0];
+          const lastCompleted = normalizeDateString(
+            streakRow?.last_completed_date
+          );
+
+          if (streakRow && lastCompleted === localDate) {
+            const prevStreak = streakRow.current_streak;
+            const nextStreak = Math.max(0, prevStreak - 1);
+            const nextLastCompleted =
+              prevStreak > 1 ? shiftLocalDate(localDate, -1) : null;
+            const nextFreezeTokens =
+              prevStreak > 0 &&
+              prevStreak % 7 === 0 &&
+              streakRow.freeze_tokens > 0
+                ? streakRow.freeze_tokens - 1
+                : streakRow.freeze_tokens;
+
+            await tx.query(
+              `
+              UPDATE user_streaks
+              SET
+                current_streak = $2,
+                freeze_tokens = $3,
+                last_completed_date = $4::date,
+                updated_at = NOW()
+              WHERE user_id = $1
+              `,
+              [auth.userId, nextStreak, nextFreezeTokens, nextLastCompleted]
+            );
+            streakRolledBack = true;
+          }
+
+          const lastBoth = normalizeDateString(
+            coupleRow?.last_both_completed_date
+          );
+          if (coupleRow && lastBoth === localDate) {
+            const prevCoupleStreak = coupleRow.couple_streak;
+            const nextCoupleStreak = Math.max(0, prevCoupleStreak - 1);
+            const nextLastBoth =
+              prevCoupleStreak > 1 ? shiftLocalDate(localDate, -1) : null;
+
+            await tx.query(
+              `
+              UPDATE couples
+              SET
+                couple_streak = $2,
+                last_both_completed_date = $3::date
+              WHERE id = $1
+              `,
+              [coupleRow.id, nextCoupleStreak, nextLastBoth]
+            );
+
+            partnerId =
+              coupleRow.partner_a_id === auth.userId
+                ? coupleRow.partner_b_id
+                : coupleRow.partner_a_id;
+            if (partnerId) {
+              const partnerRes = await tx.query<{ timezone: string | null }>(
+                `SELECT timezone FROM users WHERE id = $1 LIMIT 1`,
+                [partnerId]
+              );
+              partnerLocalDate = getLocalDateInfo(
+                partnerRes.rows[0]?.timezone
+              ).localDate;
+            }
+          }
+        }
+      }
+
       return {
         ok: true,
         id: existing.id,
-        loggedDate: normalizeDateString(existing.logged_date) ?? localDate,
+        loggedDate,
         localDate,
+        partnerId,
+        partnerLocalDate,
+        streakRolledBack,
       };
     });
 
@@ -858,6 +1062,12 @@ export async function DELETE(req: NextRequest) {
       outcome.loggedDate,
       outcome.localDate
     );
+    if (outcome.partnerId && outcome.partnerLocalDate) {
+      await safeInvalidateTodayCache(
+        outcome.partnerId,
+        outcome.partnerLocalDate
+      );
+    }
 
     return applyRefreshedCookies(
       jsonNoStore(
@@ -865,6 +1075,7 @@ export async function DELETE(req: NextRequest) {
           deleted: true,
           id: outcome.id,
           loggedDate: outcome.loggedDate,
+          streakRolledBack: outcome.streakRolledBack,
         },
         200
       ),

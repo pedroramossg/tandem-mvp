@@ -33,6 +33,7 @@ import {
   type QueryableClient,
 } from "../src/lib/streak/engine";
 import { EXERCISE_CATALOG, searchExercises } from "../src/lib/catalog/exercises";
+import * as pushQueueModule from "../src/lib/push/queue";
 import { GET as todayGet } from "../src/app/api/today/route";
 import { POST as dietLogsPost, DELETE as dietLogsDelete } from "../src/app/api/diet/logs/route";
 import { POST as waterLogsPost } from "../src/app/api/water/logs/route";
@@ -650,6 +651,7 @@ describe("Streak Engine & Race Protection", () => {
     );
     expect(missRes.status).toBe(200);
     const missBody = await missRes.json();
+    expect(missBody.paired).toBe(true);
     expect(missBody.user.displayName).toBe("Pedro");
     expect(missBody.streak.coupleStreak).toBe(3);
     expect(missBody.streak.partner.displayName).toBe("Ana");
@@ -1556,5 +1558,391 @@ describe("Streak Engine & Race Protection", () => {
     expect(sessionPostJson.streak.currentStreak).toBe(1);
     expect(mockDelCacheKeys).toHaveBeenCalledWith(`today:${USER_A_ID}:${todaySaoPaulo}`);
     expect(mockDelCacheKeys).toHaveBeenCalledWith(`today:${USER_B_ID}:${todaySaoPaulo}`);
+  });
+
+  it("enqueues best-effort feed_post push notifications on shareToFeed in meal and workout loggers without failing on push error", async () => {
+    const todaySaoPaulo = getLocalDateInfo("America/Sao_Paulo").localDate;
+    const enqueueSpy = vi
+      .spyOn(pushQueueModule, "enqueuePushNotification")
+      .mockRejectedValueOnce(new Error("Redis push queue down"))
+      .mockResolvedValueOnce(null);
+
+    // 1. Meal log with shareToFeed: true when streak is NOT yet completed still resolves partnerId and tolerates push failure
+    mockActiveSession();
+    mockWithTransaction.mockImplementationOnce(async (fn) =>
+      fn({
+        query: vi.fn(async (sql: string) => {
+          if (sql.includes("FROM users WHERE id")) {
+            return { rows: [{ timezone: "America/Sao_Paulo" }] };
+          }
+          if (sql.includes("FROM meal_slots")) {
+            return { rows: [{ id: SLOT_A_ID, user_id: USER_A_ID, is_active: true }] };
+          }
+          if (sql.includes("INSERT INTO meal_logs")) {
+            return {
+              rows: [
+                {
+                  id: "99999999-9999-4999-8999-999999999991",
+                  user_id: USER_A_ID,
+                  couple_id: COUPLE_A_ID,
+                  slot_id: SLOT_A_ID,
+                  option_id: null,
+                  custom_title: "Café reforçado",
+                  is_free_meal: false,
+                  photo_url: null,
+                  logged_date: todaySaoPaulo,
+                  idempotency_key: null,
+                  created_at: new Date().toISOString(),
+                },
+              ],
+            };
+          }
+          if (sql.includes("INSERT INTO feed_posts")) {
+            return { rows: [{ id: "feed-meal-1" }] };
+          }
+          if (sql.includes("INNER JOIN couples c")) {
+            return { rows: [{ display_name: "Pedro", partner_id: USER_B_ID }] };
+          }
+          if (sql.includes("FROM diet_plans")) {
+            return { rows: [{ weekly_free_meals_limit: 1, total_active_slots: 5 }] };
+          }
+          if (sql.includes("FROM meal_logs") && sql.includes("logged_slots")) {
+            return { rows: [{ logged_slots: 1, free_meals_today: 0 }] };
+          }
+          if (sql.includes("FROM meal_logs") && sql.includes("free_meals_week")) {
+            return { rows: [{ free_meals_week: 0 }] };
+          }
+          return { rows: [] };
+        }),
+      })
+    );
+
+    const mealRes = await dietLogsPost(
+      new NextRequest("http://localhost:3000/api/diet/logs", {
+        method: "POST",
+        headers: {
+          origin: "http://localhost:3000",
+          "content-type": "application/json",
+          cookie: makeAuthCookie(),
+        },
+        body: JSON.stringify({
+          slotId: SLOT_A_ID,
+          customTitle: "Café reforçado",
+          shareToFeed: true,
+        }),
+      })
+    );
+    expect(mealRes.status).toBe(201);
+    expect(enqueueSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "feed_post",
+        userId: USER_B_ID,
+        coupleId: COUPLE_A_ID,
+        postId: "feed-meal-1",
+        authorId: USER_A_ID,
+        authorName: "Pedro",
+        postType: "meal",
+      })
+    );
+
+    // 2. Workout session with shareToFeed: true enqueues feed_post push notification
+    mockActiveSession();
+    mockWithTransaction.mockImplementationOnce(async (fn) =>
+      fn({
+        query: vi.fn(async (sql: string, params: unknown[] = []) => {
+          if (sql.includes("FROM users WHERE id")) {
+            return { rows: [{ timezone: "America/Sao_Paulo" }] };
+          }
+          if (sql.includes("INSERT INTO workout_sessions")) {
+            return {
+              rows: [
+                {
+                  id: "ws-feed-1",
+                  day_id: null,
+                  title: "Treino B - Costas",
+                  started_at: String(params[4]),
+                  finished_at: String(params[5]),
+                  duration_seconds: 1800,
+                  total_volume_kg: 500,
+                  photo_url: null,
+                  notes: null,
+                },
+              ],
+            };
+          }
+          if (sql.includes("INSERT INTO workout_sets")) {
+            return {
+              rows: [
+                {
+                  id: "set-feed-1",
+                  exercise_id: null,
+                  exercise_name: "Puxada Frontal",
+                  set_number: 1,
+                  is_warmup: false,
+                  weight_kg: 50,
+                  reps: 10,
+                  completed: true,
+                  completed_at: new Date().toISOString(),
+                },
+              ],
+            };
+          }
+          if (sql.includes("INSERT INTO feed_posts")) {
+            return { rows: [{ id: "feed-workout-1" }] };
+          }
+          if (sql.includes("INNER JOIN couples c")) {
+            return { rows: [{ display_name: "Pedro", partner_id: USER_B_ID }] };
+          }
+          if (sql.includes("FROM diet_plans")) {
+            return { rows: [{ weekly_free_meals_limit: 1, total_active_slots: 5 }] };
+          }
+          if (sql.includes("FROM meal_logs") && sql.includes("logged_slots")) {
+            return { rows: [{ logged_slots: 1, free_meals_today: 0 }] };
+          }
+          if (sql.includes("FROM meal_logs") && sql.includes("free_meals_week")) {
+            return { rows: [{ free_meals_week: 0 }] };
+          }
+          return { rows: [] };
+        }),
+      })
+    );
+
+    const workoutRes = await workoutSessionsPost(
+      new NextRequest("http://localhost:3000/api/workouts/sessions", {
+        method: "POST",
+        headers: {
+          origin: "http://localhost:3000",
+          "content-type": "application/json",
+          cookie: makeAuthCookie(),
+        },
+        body: JSON.stringify({
+          title: "Treino B - Costas",
+          durationSeconds: 1800,
+          shareToFeed: true,
+          sets: [
+            {
+              exerciseName: "Puxada Frontal",
+              setNumber: 1,
+              weightKg: 50,
+              reps: 10,
+              completed: true,
+            },
+          ],
+        }),
+      })
+    );
+    expect(workoutRes.status).toBe(201);
+    expect(enqueueSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "feed_post",
+        userId: USER_B_ID,
+        coupleId: COUPLE_A_ID,
+        postId: "feed-workout-1",
+        authorId: USER_A_ID,
+        authorName: "Pedro",
+        postType: "workout",
+      })
+    );
+    enqueueSpy.mockRestore();
+  });
+
+  it("DELETE /api/diet/logs rolls back same-day streak, day-7 freeze token, and couple_streak when undo drops completion below 80%", async () => {
+    const todaySaoPaulo = getLocalDateInfo("America/Sao_Paulo").localDate;
+    const yesterdaySaoPaulo = getLocalDateInfo("America/Sao_Paulo").yesterdayDate;
+
+    // 1. Day-7 undo drops 4/5 -> 3/5: rolls back current_streak 7 -> 6, freeze_tokens 1 -> 0, couple_streak 3 -> 2
+    const executedSql: Array<{ sql: string; params?: unknown[] }> = [];
+    mockActiveSession();
+    mockWithTransaction.mockImplementationOnce(async (fn) =>
+      fn({
+        query: vi.fn(async (sql: string, params?: unknown[]) => {
+          executedSql.push({ sql, params });
+          if (sql.includes("FROM meal_logs") && sql.includes("WHERE id = $1")) {
+            return {
+              rows: [
+                {
+                  id: "99999999-9999-4999-8999-999999999991",
+                  user_id: USER_A_ID,
+                  logged_date: todaySaoPaulo,
+                },
+              ],
+            };
+          }
+          if (sql.includes("SELECT timezone FROM users")) {
+            return { rows: [{ timezone: "America/Sao_Paulo" }] };
+          }
+          if (sql.includes("FROM diet_plans")) {
+            return { rows: [{ weekly_free_meals_limit: 1, total_active_slots: 5 }] };
+          }
+          if (sql.includes("FROM meal_logs") && sql.includes("logged_slots")) {
+            return { rows: [{ logged_slots: 3, free_meals_today: 0 }] };
+          }
+          if (sql.includes("FROM meal_logs") && sql.includes("free_meals_week")) {
+            return { rows: [{ free_meals_week: 0 }] };
+          }
+          if (sql.includes("FROM workout_routines")) {
+            return { rows: [{ scheduled_count: 0 }] };
+          }
+          if (sql.includes("FROM workout_sessions")) {
+            return { rows: [{ finished_count: 0 }] };
+          }
+          if (sql.includes("FROM couples") && sql.includes("FOR UPDATE")) {
+            return {
+              rows: [
+                {
+                  id: COUPLE_A_ID,
+                  partner_a_id: USER_A_ID,
+                  partner_b_id: USER_B_ID,
+                  couple_streak: 3,
+                  last_both_completed_date: todaySaoPaulo,
+                },
+              ],
+            };
+          }
+          if (sql.includes("FROM user_streaks") && sql.includes("FOR UPDATE")) {
+            return {
+              rows: [
+                {
+                  user_id: USER_A_ID,
+                  current_streak: 7,
+                  freeze_tokens: 1,
+                  last_completed_date: todaySaoPaulo,
+                },
+              ],
+            };
+          }
+          return { rows: [] };
+        }),
+      })
+    );
+
+    const undoRes = await dietLogsDelete(
+      new NextRequest(
+        "http://localhost:3000/api/diet/logs?id=99999999-9999-4999-8999-999999999991",
+        {
+          method: "DELETE",
+          headers: {
+            origin: "http://localhost:3000",
+            cookie: makeAuthCookie(),
+          },
+        }
+      )
+    );
+    expect(undoRes.status).toBe(200);
+    const undoJson = await undoRes.json();
+    expect(undoJson.deleted).toBe(true);
+    expect(undoJson.streakRolledBack).toBe(true);
+
+    // Verify couples lock preceded user_streaks lock
+    const coupleLockIdx = executedSql.findIndex(
+      (q) => q.sql.includes("FROM couples") && q.sql.includes("FOR UPDATE")
+    );
+    const userStreakLockIdx = executedSql.findIndex(
+      (q) => q.sql.includes("FROM user_streaks") && q.sql.includes("FOR UPDATE")
+    );
+    expect(coupleLockIdx).toBeGreaterThan(-1);
+    expect(userStreakLockIdx).toBeGreaterThan(coupleLockIdx);
+
+    const userUpdate = executedSql.find((q) =>
+      q.sql.includes("UPDATE user_streaks")
+    );
+    expect(userUpdate?.params).toEqual([USER_A_ID, 6, 0, yesterdaySaoPaulo]);
+
+    const coupleUpdate = executedSql.find((q) =>
+      q.sql.includes("UPDATE couples")
+    );
+    expect(coupleUpdate?.params).toEqual([COUPLE_A_ID, 2, yesterdaySaoPaulo]);
+    expect(mockDelCacheKeys).toHaveBeenCalledWith(`today:${USER_B_ID}:${todaySaoPaulo}`);
+
+    // 2. Day-1 undo rolls back current_streak 1 -> 0 and sets last_completed_date = null
+    const day1Sql: Array<{ sql: string; params?: unknown[] }> = [];
+    mockActiveSession();
+    mockWithTransaction.mockImplementationOnce(async (fn) =>
+      fn({
+        query: vi.fn(async (sql: string, params?: unknown[]) => {
+          day1Sql.push({ sql, params });
+          if (sql.includes("FROM meal_logs") && sql.includes("WHERE id = $1")) {
+            return {
+              rows: [
+                {
+                  id: "99999999-9999-4999-8999-999999999992",
+                  user_id: USER_A_ID,
+                  logged_date: todaySaoPaulo,
+                },
+              ],
+            };
+          }
+          if (sql.includes("SELECT timezone FROM users")) {
+            return { rows: [{ timezone: "America/Sao_Paulo" }] };
+          }
+          if (sql.includes("FROM diet_plans")) {
+            return { rows: [{ weekly_free_meals_limit: 1, total_active_slots: 5 }] };
+          }
+          if (sql.includes("FROM meal_logs") && sql.includes("logged_slots")) {
+            return { rows: [{ logged_slots: 3, free_meals_today: 0 }] };
+          }
+          if (sql.includes("FROM meal_logs") && sql.includes("free_meals_week")) {
+            return { rows: [{ free_meals_week: 0 }] };
+          }
+          if (sql.includes("FROM workout_routines")) {
+            return { rows: [{ scheduled_count: 0 }] };
+          }
+          if (sql.includes("FROM workout_sessions")) {
+            return { rows: [{ finished_count: 0 }] };
+          }
+          if (sql.includes("FROM couples") && sql.includes("FOR UPDATE")) {
+            return {
+              rows: [
+                {
+                  id: COUPLE_A_ID,
+                  partner_a_id: USER_A_ID,
+                  partner_b_id: USER_B_ID,
+                  couple_streak: 1,
+                  last_both_completed_date: todaySaoPaulo,
+                },
+              ],
+            };
+          }
+          if (sql.includes("FROM user_streaks") && sql.includes("FOR UPDATE")) {
+            return {
+              rows: [
+                {
+                  user_id: USER_A_ID,
+                  current_streak: 1,
+                  freeze_tokens: 0,
+                  last_completed_date: todaySaoPaulo,
+                },
+              ],
+            };
+          }
+          return { rows: [] };
+        }),
+      })
+    );
+
+    const day1UndoRes = await dietLogsDelete(
+      new NextRequest(
+        "http://localhost:3000/api/diet/logs?id=99999999-9999-4999-8999-999999999992",
+        {
+          method: "DELETE",
+          headers: {
+            origin: "http://localhost:3000",
+            cookie: makeAuthCookie(),
+          },
+        }
+      )
+    );
+    expect(day1UndoRes.status).toBe(200);
+    expect((await day1UndoRes.json()).streakRolledBack).toBe(true);
+
+    const day1UserUpdate = day1Sql.find((q) =>
+      q.sql.includes("UPDATE user_streaks")
+    );
+    expect(day1UserUpdate?.params).toEqual([USER_A_ID, 0, 0, null]);
+
+    const day1CoupleUpdate = day1Sql.find((q) =>
+      q.sql.includes("UPDATE couples")
+    );
+    expect(day1CoupleUpdate?.params).toEqual([COUPLE_A_ID, 0, null]);
   });
 });

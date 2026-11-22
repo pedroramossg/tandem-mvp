@@ -67,6 +67,7 @@ import {
 import {
   processPushJob,
   runHourlyNotificationCheck,
+  startWorker,
 } from "../src/worker/index";
 import { GET as feedGet } from "../src/app/api/social/feed/route";
 import { POST as postsPost } from "../src/app/api/social/posts/route";
@@ -1136,6 +1137,13 @@ describe("Social Feed Security, IDOR, Push & Worker", () => {
     });
 
     const sweep = await runHourlyNotificationCheck(refTime);
+    const hourlySql = mockQuery.mock.calls.find(
+      (call) =>
+        typeof call[0] === "string" &&
+        call[0].includes("FROM users u") &&
+        call[0].includes("push_subscriptions")
+    )?.[0] as string | undefined;
+    expect(hourlySql).toContain("u.onboarding_completed = TRUE");
     expect(sweep.mealRemindersQueued).toBe(1);
     expect(sweep.streakWarningsQueued).toBe(1);
     expect(mockQueueAdd).toHaveBeenCalledWith(
@@ -1175,5 +1183,16 @@ describe("Social Feed Security, IDOR, Push & Worker", () => {
         type: "midnight_rollover",
       })
     ).resolves.toBeNull();
+
+    // 5. Worker shutdown deduplicates concurrent calls via single promise and isolates failures
+    process.env.REDIS_URL = "redis://127.0.0.1:6399";
+    resetPushQueueForTests();
+    const { shutdown } = await startWorker();
+    const firstShutdown = shutdown();
+    const secondShutdown = shutdown();
+    expect(secondShutdown).toBe(firstShutdown);
+    await expect(firstShutdown).resolves.toBeUndefined();
+    delete process.env.REDIS_URL;
+    resetPushQueueForTests();
   });
 });

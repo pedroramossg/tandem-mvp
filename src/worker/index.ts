@@ -138,9 +138,10 @@ export async function runHourlyNotificationCheck(
       us.last_completed_date::text AS last_completed_date
     FROM users u
     LEFT JOIN user_streaks us ON us.user_id = u.id
-    WHERE EXISTS (
-      SELECT 1 FROM push_subscriptions ps WHERE ps.user_id = u.id
-    )
+    WHERE u.onboarding_completed = TRUE
+      AND EXISTS (
+        SELECT 1 FROM push_subscriptions ps WHERE ps.user_id = u.id
+      )
     ORDER BY u.id ASC
     `
   );
@@ -317,28 +318,34 @@ export async function startWorker(): Promise<{
     );
   });
 
-  let shuttingDown = false;
-  const shutdown = async () => {
-    if (shuttingDown) return;
-    shuttingDown = true;
-
-    console.info(JSON.stringify({ type: "worker_shutdown_start" }));
-    try {
-      await worker.close();
-      await closePushQueue();
-      await workerConnection.quit();
-      await closeRedis();
-      await closePool();
-    } catch (err) {
-      console.error(
-        JSON.stringify(
-          redactSensitive({
-            type: "worker_shutdown_error",
-            error: err,
-          })
-        )
-      );
+  let shutdownPromise: Promise<void> | null = null;
+  const shutdown = (): Promise<void> => {
+    if (shutdownPromise) {
+      return shutdownPromise;
     }
+    shutdownPromise = (async () => {
+      console.info(JSON.stringify({ type: "worker_shutdown_start" }));
+      const workerResult = await Promise.allSettled([worker.close()]);
+      const resourceResults = await Promise.allSettled([
+        closePushQueue(),
+        workerConnection.quit(),
+        closeRedis(),
+        closePool(),
+      ]);
+      for (const result of [...workerResult, ...resourceResults]) {
+        if (result.status === "rejected") {
+          console.error(
+            JSON.stringify(
+              redactSensitive({
+                type: "worker_shutdown_error",
+                error: result.reason,
+              })
+            )
+          );
+        }
+      }
+    })();
+    return shutdownPromise;
   };
 
   const onSignal = (signal: string) => {

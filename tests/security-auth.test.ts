@@ -1376,4 +1376,30 @@ describe("Zero-Trust Auth & Security", () => {
       [hashSignal("untrusted-client"), "s-ip"]
     );
   });
+
+  it("hashSignal fails closed in production when SESSION_SECRET is missing or < 16 chars", () => {
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevSecret = process.env.SESSION_SECRET;
+    try {
+      (process.env as Record<string, string | undefined>).NODE_ENV = "production";
+      delete process.env.SESSION_SECRET;
+      expect(() => hashSignal("203.0.113.5")).toThrow(/SESSION_SECRET/);
+
+      process.env.SESSION_SECRET = "too-short-15ch";
+      expect(() => hashSignal("203.0.113.5")).toThrow(/SESSION_SECRET/);
+
+      process.env.SESSION_SECRET = "prod-secret-at-least-16-chars";
+      const prodHash = hashSignal("203.0.113.5");
+      expect(prodHash).toMatch(/^[0-9a-f]{64}$/);
+      expect(prodHash).not.toBe(sha256Hex("tandem-signal:203.0.113.5"));
+
+      (process.env as Record<string, string | undefined>).NODE_ENV = "test";
+      delete process.env.SESSION_SECRET;
+      expect(hashSignal("203.0.113.5")).toBe(sha256Hex("tandem-signal:203.0.113.5"));
+    } finally {
+      (process.env as Record<string, string | undefined>).NODE_ENV = prevNodeEnv;
+      if (prevSecret === undefined) delete process.env.SESSION_SECRET;
+      else process.env.SESSION_SECRET = prevSecret;
+    }
+  });
 });

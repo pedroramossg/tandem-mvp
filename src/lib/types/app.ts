@@ -95,6 +95,7 @@ export interface TodaySummaryResponse {
   localDate: string;
   dayOfWeek: number;
   timezone: string;
+  paired: boolean;
   apolloState: ApolloState;
   user: {
     id: string;

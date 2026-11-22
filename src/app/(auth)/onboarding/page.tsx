@@ -20,6 +20,7 @@ import {
   arrayBufferToBase64,
   consumeParseSseStream,
   urlBase64ToUint8Array,
+  waitForServiceWorkerReady,
 } from "./onboarding-helpers";
 
 type OnboardingStep = 1 | 2 | 3 | 4 | 5;
@@ -503,7 +504,7 @@ export default function OnboardingPage() {
         return;
       }
 
-      const registration = await navigator.serviceWorker.ready;
+      const registration = await waitForServiceWorkerReady(3000);
       const existing = await registration.pushManager.getSubscription();
       const subscription =
         existing ??
@@ -543,10 +544,12 @@ export default function OnboardingPage() {
       setPushStatus("subscribed");
       setPushMessage("Notificações ativadas com sucesso!");
       triggerHaptic("confirm");
-    } catch {
+    } catch (err) {
       setPushStatus("unavailable");
       setPushMessage(
-        "Não foi possível configurar push neste dispositivo agora."
+        err instanceof Error && err.message
+          ? err.message
+          : "Não foi possível configurar push neste dispositivo agora."
       );
     } finally {
       setPushBusy(false);

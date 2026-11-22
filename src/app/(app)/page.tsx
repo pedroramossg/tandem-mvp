@@ -593,7 +593,7 @@ export default function HojePage() {
         open={workoutOpen}
         onClose={() => setWorkoutOpen(false)}
         day={selectedWorkoutDay}
-        paired={Boolean(data.streak.partner)}
+        paired={data.paired}
         previousByExercise={previousByExercise}
         onSaved={() => {
           void loadToday();

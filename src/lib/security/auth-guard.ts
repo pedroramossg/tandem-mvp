@@ -328,7 +328,10 @@ async function rotateFromRefreshToken(
 export async function requireAuth(req: Request): Promise<AuthContext> {
   const accessToken = getCookieFromRequest(req, ACCESS_COOKIE_NAME);
   const refreshToken = getCookieFromRequest(req, REFRESH_COOKIE_NAME);
-  const signals = getRequestSignals(req);
+
+  if (!accessToken && !refreshToken) {
+    throw new AuthError("Authentication required", 401, "UNAUTHENTICATED");
+  }
 
   if (accessToken) {
     const checked = verifyAccessTokenDetailed(accessToken);
@@ -339,8 +342,10 @@ export async function requireAuth(req: Request): Promise<AuthContext> {
       if (!refreshToken) {
         throw new AuthError("Session expired", 401, "TOKEN_EXPIRED");
       }
-      return rotateFromRefreshToken(refreshToken, signals);
+      return rotateFromRefreshToken(refreshToken, getRequestSignals(req));
     }
+
+    const signals = getRequestSignals(req);
 
     const { userId, sessionId } = checked.payload;
     const sessionRes = await query<SessionLookupRow>(
@@ -414,7 +419,7 @@ export async function requireAuth(req: Request): Promise<AuthContext> {
   }
 
   if (refreshToken) {
-    return rotateFromRefreshToken(refreshToken, signals);
+    return rotateFromRefreshToken(refreshToken, getRequestSignals(req));
   }
 
   throw new AuthError("Authentication required", 401, "UNAUTHENTICATED");

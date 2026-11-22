@@ -33,6 +33,7 @@ interface ActiveSetState {
   weightInput: string;
   repsInput: string;
   completed: boolean;
+  previous?: PreviousExerciseSet;
 }
 
 interface ActiveExerciseBlock {
@@ -78,6 +79,7 @@ function buildInitialExercises(
         weightInput: prev ? String(prev.weightKg) : "",
         repsInput: prev ? String(prev.reps) : "",
         completed: false,
+        previous: prev,
       };
     });
 
@@ -135,13 +137,24 @@ export function ActiveWorkoutSheet({
   const savingRef = useRef(false);
 
   const pickerScrollRef = useRef<HTMLDivElement | null>(null);
+  const wasOpenRef = useRef(false);
+  const previousByExerciseRef = useRef(previousByExercise);
+  previousByExerciseRef.current = previousByExercise;
 
-  // Initialize workout state whenever sheet opens
+  // Initialize workout state only when the sheet opens (false -> true)
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
+    if (wasOpenRef.current) {
+      return;
+    }
+    wasOpenRef.current = true;
+
     const nowIso = new Date().toISOString();
     setTitle(day?.label ?? freeTitle);
-    setBlocks(buildInitialExercises(day, previousByExercise));
+    setBlocks(buildInitialExercises(day, previousByExerciseRef.current));
     setStartedAtIso(nowIso);
     setElapsedSeconds(0);
     setRestActive(false);
@@ -155,7 +168,33 @@ export function ActiveWorkoutSheet({
     setShareToFeed(paired);
     setPhotoUrl(null);
     setErrorBanner(null);
-  }, [open, day, freeTitle, paired, previousByExercise]);
+  }, [open, day, freeTitle, paired]);
+
+  // Update only the `previous` display hint when previousByExercise arrives asynchronously
+  useEffect(() => {
+    if (!open) return;
+    setBlocks((prev) =>
+      prev.map((block) => {
+        const prevList =
+          previousByExercise[block.name.trim().toLowerCase()] ?? [];
+        let workingIdx = 0;
+        return {
+          ...block,
+          sets: block.sets.map((s) => {
+            if (s.isWarmup) {
+              return s.previous === undefined ? s : { ...s, previous: undefined };
+            }
+            const nextPrev = prevList[workingIdx];
+            workingIdx += 1;
+            return {
+              ...s,
+              previous: nextPrev,
+            };
+          }),
+        };
+      })
+    );
+  }, [open, previousByExercise]);
 
   // Live workout elapsed timer
   useEffect(() => {
@@ -314,6 +353,7 @@ export function ActiveWorkoutSheet({
                 ...s,
                 weightInput: s.weightInput || (hist ? String(hist.weightKg) : ""),
                 repsInput: s.repsInput || (hist ? String(hist.reps) : ""),
+                previous: !s.isWarmup ? hist : undefined,
               };
             }),
           };
@@ -328,6 +368,7 @@ export function ActiveWorkoutSheet({
           weightInput: hist ? String(hist.weightKg) : "",
           repsInput: hist ? String(hist.reps) : "",
           completed: false,
+          previous: hist,
         };
       });
       setBlocks((prev) => [
@@ -444,6 +485,17 @@ export function ActiveWorkoutSheet({
     if (payloadSets.length === 0) {
       triggerHaptic("error");
       setErrorBanner("Adicione ao menos 1 exercício e 1 série antes de salvar.");
+      return;
+    }
+
+    const invalidCompletedSet = payloadSets.find(
+      (set) => set.completed && set.reps < 1
+    );
+    if (invalidCompletedSet) {
+      triggerHaptic("error");
+      setErrorBanner(
+        `Informe ao menos 1 repetição na série ${invalidCompletedSet.setNumber} de ${invalidCompletedSet.exerciseName} antes de salvar.`
+      );
       return;
     }
 
@@ -706,7 +758,7 @@ export function ActiveWorkoutSheet({
                         workingSetNumber += 1;
                       }
                       const prevSet = !s.isWarmup
-                        ? prevList[workingSetNumber - 1]
+                        ? (s.previous ?? prevList[workingSetNumber - 1])
                         : undefined;
 
                       return (

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { delCacheKeys } from "@/lib/cache/redis";
+import { enqueuePushNotification } from "@/lib/push/queue";
 import { redactSensitive } from "@/lib/security/logger";
 import {
   UUID_PATTERN,
@@ -202,6 +203,44 @@ export async function safeInvalidateFeedCache(coupleId: string): Promise<void> {
           type: "feed_cache_invalidation_error",
           coupleId,
           error: err,
+        })
+      )
+    );
+  }
+}
+
+/**
+ * Best-effort enqueueing of a partner `"feed_post"` push notification without failing mutations.
+ */
+export async function safeEnqueueFeedPostPush(params: {
+  partnerId: string | null | undefined;
+  coupleId: string;
+  postId: string;
+  authorId: string;
+  authorName: string;
+  postType: FeedPostType;
+  preview?: string | null;
+}): Promise<void> {
+  if (!params.partnerId) return;
+  try {
+    await enqueuePushNotification({
+      type: "feed_post",
+      userId: params.partnerId,
+      coupleId: params.coupleId,
+      postId: params.postId,
+      authorId: params.authorId,
+      authorName: params.authorName,
+      postType: params.postType,
+      preview: params.preview,
+    });
+  } catch (pushErr) {
+    console.warn(
+      JSON.stringify(
+        redactSensitive({
+          type: "feed_post_push_enqueue_error",
+          postId: params.postId,
+          postType: params.postType,
+          error: pushErr,
         })
       )
     );

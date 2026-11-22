@@ -21,7 +21,10 @@ import {
   type AtomicStreakCheckInResult,
   type EvaluatedDayCompletion,
 } from "@/lib/streak/engine";
-import { safeInvalidateFeedCache } from "@/lib/social/feed-helpers";
+import {
+  safeEnqueueFeedPostPush,
+  safeInvalidateFeedCache,
+} from "@/lib/social/feed-helpers";
 
 const getSessionsQuerySchema = z
   .object({
@@ -355,6 +358,12 @@ type PostSessionOutcome =
       localDate: string;
       completion: EvaluatedDayCompletion;
       streak: AtomicStreakCheckInResult | null;
+      feedNotification: {
+        postId: string;
+        partnerId: string | null;
+        authorName: string;
+        preview: string;
+      } | null;
     }
   | {
       ok: false;
@@ -662,8 +671,17 @@ export async function POST(req: NextRequest) {
         ]
       );
 
+      let pendingFeedPost: {
+        postId: string;
+        partnerId: string | null;
+        authorName: string;
+        preview: string;
+      } | null = null;
+
       if (parsed.data.shareToFeed) {
-        await tx.query(
+        const feedCaption =
+          parsed.data.caption ?? `${parsed.data.title} finalizado`;
+        const feedRes = await tx.query<{ id: string }>(
           `
           INSERT INTO feed_posts (
             couple_id,
@@ -675,12 +693,13 @@ export async function POST(req: NextRequest) {
             metadata_json
           )
           VALUES ($1, $2, 'workout', $3, $4, $5, $6::jsonb)
+          RETURNING id
           `,
           [
             coupleId,
             auth.userId,
             sessionRow.id,
-            parsed.data.caption ?? `${parsed.data.title} finalizado`,
+            feedCaption,
             photoCheck.value,
             JSON.stringify({
               title: parsed.data.title,
@@ -690,6 +709,34 @@ export async function POST(req: NextRequest) {
             }),
           ]
         );
+
+        const authorRes = await tx.query<{
+          display_name: string;
+          partner_id: string | null;
+        }>(
+          `
+          SELECT
+            u.display_name,
+            CASE
+              WHEN c.partner_a_id = $1 THEN c.partner_b_id
+              ELSE c.partner_a_id
+            END AS partner_id
+          FROM users u
+          INNER JOIN couples c
+            ON c.id = $2
+           AND (c.partner_a_id = u.id OR c.partner_b_id = u.id)
+          WHERE u.id = $1
+          LIMIT 1
+          `,
+          [auth.userId, coupleId]
+        );
+
+        pendingFeedPost = {
+          postId: feedRes.rows[0]?.id ?? sessionRow.id,
+          partnerId: authorRes.rows[0]?.partner_id ?? null,
+          authorName: authorRes.rows[0]?.display_name ?? "Seu par",
+          preview: feedCaption,
+        };
       }
 
       const completion = await evaluateUserDayCompletion(
@@ -708,6 +755,10 @@ export async function POST(req: NextRequest) {
           coupleId,
           localDate: todayInfo.localDate,
         });
+      }
+
+      if (pendingFeedPost && !pendingFeedPost.partnerId && streak?.partnerId) {
+        pendingFeedPost.partnerId = streak.partnerId;
       }
 
       return {
@@ -747,6 +798,7 @@ export async function POST(req: NextRequest) {
         localDate: todayInfo.localDate,
         completion,
         streak,
+        feedNotification: pendingFeedPost,
       };
     });
 
@@ -760,6 +812,17 @@ export async function POST(req: NextRequest) {
     await safeInvalidateTodayCache(auth.userId, outcome.localDate);
     if (parsed.data.shareToFeed) {
       await safeInvalidateFeedCache(coupleId);
+    }
+    if (outcome.feedNotification?.partnerId) {
+      await safeEnqueueFeedPostPush({
+        partnerId: outcome.feedNotification.partnerId,
+        coupleId,
+        postId: outcome.feedNotification.postId,
+        authorId: auth.userId,
+        authorName: outcome.feedNotification.authorName,
+        postType: "workout",
+        preview: outcome.feedNotification.preview,
+      });
     }
     if (outcome.streak?.partnerId && outcome.streak.partnerLocalDate) {
       await safeInvalidateTodayCache(

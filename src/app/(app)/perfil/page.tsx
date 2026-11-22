@@ -8,6 +8,7 @@ import {
   arrayBufferToBase64,
   consumeParseSseStream,
   urlBase64ToUint8Array,
+  waitForServiceWorkerReady,
 } from "@/app/(auth)/onboarding/onboarding-helpers";
 import { AppIcon } from "@/components/ui/AppIcon";
 import { GroupedRow, GroupedSection } from "@/components/ui/GroupedSection";
@@ -240,7 +241,7 @@ export default function PerfilPage() {
     triggerHaptic("light");
 
     try {
-      const registration = await navigator.serviceWorker.ready;
+      const registration = await waitForServiceWorkerReady(3000);
       const existing = await registration.pushManager.getSubscription();
 
       if (pushSubscribed) {
@@ -302,9 +303,13 @@ export default function PerfilPage() {
       setPushSubscribed(true);
       triggerHaptic("confirm");
       setStatusBanner("Notificações Web Push ativadas!");
-    } catch {
+    } catch (err) {
       triggerHaptic("error");
-      setErrorBanner("Falha ao atualizar assinatura push.");
+      setErrorBanner(
+        err instanceof Error && err.message
+          ? err.message
+          : "Falha ao atualizar assinatura push."
+      );
     } finally {
       setPushBusy(false);
     }

@@ -71,6 +71,25 @@ self.addEventListener("fetch", (event) => {
   }
 });
 
+function resolveSafeSameOriginPath(rawUrl) {
+  if (
+    typeof rawUrl !== "string" ||
+    !rawUrl.startsWith("/") ||
+    rawUrl.startsWith("//")
+  ) {
+    return "/";
+  }
+  try {
+    const resolved = new URL(rawUrl, self.location.origin);
+    if (resolved.origin !== self.location.origin) {
+      return "/";
+    }
+    return `${resolved.pathname}${resolved.search}${resolved.hash}`;
+  } catch {
+    return "/";
+  }
+}
+
 self.addEventListener("push", (event) => {
   let payload = {
     title: "Tandem",
@@ -86,10 +105,7 @@ self.addEventListener("push", (event) => {
         payload = {
           title: typeof parsed.title === "string" ? parsed.title.slice(0, 120) : payload.title,
           body: typeof parsed.body === "string" ? parsed.body.slice(0, 240) : payload.body,
-          url:
-            typeof parsed.url === "string" && parsed.url.startsWith("/")
-              ? parsed.url
-              : "/",
+          url: resolveSafeSameOriginPath(parsed.url),
           tag: typeof parsed.tag === "string" ? parsed.tag.slice(0, 64) : payload.tag,
         };
       }
@@ -115,8 +131,7 @@ self.addEventListener("push", (event) => {
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const rawUrl = event.notification?.data?.url;
-  const targetPath =
-    typeof rawUrl === "string" && rawUrl.startsWith("/") ? rawUrl : "/";
+  const targetPath = resolveSafeSameOriginPath(rawUrl);
   const targetUrl = new URL(targetPath, self.location.origin).href;
 
   event.waitUntil(

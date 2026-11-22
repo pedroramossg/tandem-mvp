@@ -572,6 +572,7 @@ export async function GET(req: NextRequest) {
       localDate: dateInfo.localDate,
       dayOfWeek: dateInfo.dayOfWeek,
       timezone: dateInfo.timezone,
+      paired: Boolean(auth.coupleId),
       apolloState,
       apollo: { state: apolloState },
       user: {

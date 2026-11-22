@@ -285,6 +285,45 @@ describe("Upload Magic Bytes, Storage & Private Couple Proxy", () => {
     await s3.put(`${COUPLE_A_ID}_${SESSION_A_ID}.webp`, Buffer.from("webp-bytes"), "image/webp");
     expect(await s3.get(`${COUPLE_A_ID}_${SESSION_A_ID}.webp`)).toEqual(Buffer.from([1, 2, 3, 4]));
     expect(await s3.get("missing.webp")).toBeNull();
+
+    // Non-OK responses pass AbortSignal and cancel/drain response streams
+    const cancelPutMock = vi.fn().mockResolvedValue(undefined);
+    const cancelGetMock = vi.fn().mockResolvedValue(undefined);
+    const cancel404Mock = vi.fn().mockResolvedValue(undefined);
+
+    fetchMock.mockImplementationOnce(async (_input, init) => {
+      expect(init?.signal).toBeInstanceOf(AbortSignal);
+      return {
+        ok: false,
+        status: 500,
+        body: { cancel: cancelPutMock },
+      } as unknown as Response;
+    });
+    await expect(
+      s3.put(`${COUPLE_A_ID}_${SESSION_A_ID}.webp`, Buffer.from("x"), "image/webp")
+    ).rejects.toThrow("S3 upload failed with HTTP 500");
+    expect(cancelPutMock).toHaveBeenCalledTimes(1);
+
+    fetchMock.mockImplementationOnce(async (_input, init) => {
+      expect(init?.signal).toBeInstanceOf(AbortSignal);
+      return {
+        ok: false,
+        status: 503,
+        body: { cancel: cancelGetMock },
+      } as unknown as Response;
+    });
+    await expect(s3.get(`${COUPLE_A_ID}_${SESSION_A_ID}.webp`)).rejects.toThrow(
+      "S3 fetch failed with HTTP 503"
+    );
+    expect(cancelGetMock).toHaveBeenCalledTimes(1);
+
+    fetchMock.mockImplementationOnce(async () => ({
+      ok: false,
+      status: 404,
+      body: { cancel: cancel404Mock },
+    }) as unknown as Response);
+    expect(await s3.get("missing-stream.webp")).toBeNull();
+    expect(cancel404Mock).toHaveBeenCalledTimes(1);
   });
 
   it("enforces CSRF, paired auth, rate limiting, >5MB rejection, and Magic-Byte verification on POST /api/uploads", async () => {

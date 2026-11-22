@@ -60,6 +60,11 @@ export function hashSignal(value: string): string {
       .update(value, "utf8")
       .digest("hex");
   }
+  if (process.env.NODE_ENV === "production") {
+    throw new Error(
+      "SESSION_SECRET environment variable must be configured with at least 16 characters in production"
+    );
+  }
   return sha256Hex(`tandem-signal:${value}`);
 }
 

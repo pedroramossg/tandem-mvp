@@ -807,4 +807,41 @@ Sábado: repetir treino de Segunda`;
       true
     );
   });
+
+  it("strips ```json and ``` markdown code fences from Gemini stream output before JSON.parse", async () => {
+    process.env.GEMINI_API_KEY = "test-gemini-key";
+    const sampleDietRaw = fs.readFileSync(
+      path.join(process.cwd(), "tests/fixtures/formato-dieta-exemplo.md"),
+      "utf8"
+    );
+    const expectedDiet = parseDietDeterministic(sampleDietRaw);
+    const fencedDiet = `\`\`\`json\n${JSON.stringify(expectedDiet, null, 2)}\n\`\`\``;
+
+    mockGenerateContentStream.mockImplementationOnce(async () => {
+      async function* gen() {
+        yield { text: fencedDiet.slice(0, 40) };
+        yield { text: fencedDiet.slice(40) };
+      }
+      return gen();
+    });
+
+    const dietEvents = await collectEvents(streamDietParse(sampleDietRaw));
+    const dietParsed = dietEvents.find((e) => e.type === "parsed");
+    expect(dietParsed?.type === "parsed" && dietParsed.source).toBe("gemini");
+
+    const expectedWorkout = parseWorkoutDeterministic("Segunda: Peito\n• Supino Reto 3x 8-12");
+    const bareFencedWorkout = `\`\`\`\n${JSON.stringify(expectedWorkout)}\n\`\`\``;
+    mockGenerateContentStream.mockImplementationOnce(async () => {
+      async function* gen() {
+        yield { text: bareFencedWorkout };
+      }
+      return gen();
+    });
+
+    const workoutEvents = await collectEvents(
+      streamWorkoutParse("Segunda: Peito\n• Supino Reto 3x 8-12")
+    );
+    const workoutParsed = workoutEvents.find((e) => e.type === "parsed");
+    expect(workoutParsed?.type === "parsed" && workoutParsed.source).toBe("gemini");
+  });
 });

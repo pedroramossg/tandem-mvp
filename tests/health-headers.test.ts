@@ -1,4 +1,7 @@
 // tests/health-headers.test.ts
+import fs from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
 import { describe, it, expect, afterEach } from "vitest";
 import nextConfig, { getSecurityHeaders } from "../next.config";
 import { vitalsPayloadSchema } from "../src/lib/telemetry/vitals-schema";
@@ -63,6 +66,84 @@ describe("Security & build config", () => {
     else process.env.NEXT_RUNTIME = prevRuntime;
     if (prevEndpoint === undefined) delete process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
     else process.env.OTEL_EXPORTER_OTLP_ENDPOINT = prevEndpoint;
+  });
+
+  it("blocks protocol-relative // and cross-origin open redirects in public/sw.js notificationclick", async () => {
+    const swSource = fs.readFileSync(
+      path.join(process.cwd(), "public/sw.js"),
+      "utf8"
+    );
+    expect(swSource).toContain('rawUrl.startsWith("//")');
+    expect(swSource).toContain("origin !== self.location.origin");
+
+    const listeners = new Map<string, (event: unknown) => void>();
+    const openedUrls: string[] = [];
+    const shownNotifications: Array<{ title: string; options: { data?: { url?: string } } }> = [];
+
+    const selfMock = {
+      location: { origin: "https://tandem.example.com" },
+      addEventListener: (name: string, fn: (event: unknown) => void) => {
+        listeners.set(name, fn);
+      },
+      registration: {
+        showNotification: async (title: string, options: { data?: { url?: string } }) => {
+          shownNotifications.push({ title, options });
+        },
+      },
+      clients: {
+        matchAll: async () => [],
+        openWindow: async (url: string) => {
+          openedUrls.push(url);
+          return null;
+        },
+      },
+    };
+
+    vm.runInNewContext(swSource, {
+      self: selfMock,
+      URL,
+      caches: {},
+      fetch: async () => new Response(),
+    });
+
+    const clickHandler = listeners.get("notificationclick");
+    const pushHandler = listeners.get("push");
+    expect(clickHandler).toBeDefined();
+    expect(pushHandler).toBeDefined();
+
+    const dispatchClick = async (rawUrl: unknown) => {
+      let pending: Promise<unknown> | undefined;
+      clickHandler!({
+        notification: { close: () => {}, data: { url: rawUrl } },
+        waitUntil: (p: Promise<unknown>) => {
+          pending = p;
+        },
+      });
+      await pending;
+    };
+
+    await dispatchClick("//evil.com/phish");
+    await dispatchClick("https://evil.com/phish");
+    await dispatchClick("/tandem?tab=feed");
+
+    expect(openedUrls).toEqual([
+      "https://tandem.example.com/",
+      "https://tandem.example.com/",
+      "https://tandem.example.com/tandem?tab=feed",
+    ]);
+
+    let pushPending: Promise<unknown> | undefined;
+    pushHandler!({
+      data: {
+        json: () => ({ title: "Hi", body: "Test", url: "//evil.com/steal" }),
+        text: () => "",
+      },
+      waitUntil: (p: Promise<unknown>) => {
+        pushPending = p;
+      },
+    });
+    await pushPending;
+    expect(shownNotifications[0]?.options.data?.url).toBe("/");
   });
 });
 

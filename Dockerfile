@@ -25,6 +25,7 @@ COPY --from=builder --chown=node:node /app/public ./public
 COPY --from=builder --chown=node:node /app/next.config.ts ./next.config.ts
 COPY --from=builder --chown=node:node /app/tsconfig.json ./tsconfig.json
 COPY --from=builder --chown=node:node /app/src ./src
+COPY --from=builder --chown=node:node /app/sql ./sql
 
 USER node
 EXPOSE 3000
