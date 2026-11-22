@@ -37,7 +37,8 @@ export type AppIconName =
   | "eye"
   | "eyeOff"
   | "search"
-  | "calendar";
+  | "calendar"
+  | "share";
 
 export interface AppIconProps extends Omit<SVGProps<SVGSVGElement>, "name"> {
   name: AppIconName;
@@ -576,6 +577,15 @@ function renderIconPaths(name: AppIconName, filled: boolean) {
           <path d="M8 3v4" />
           <path d="M16 3v4" />
           <path d="M3.5 9.5h17" />
+        </>
+      );
+
+    case "share":
+      return (
+        <>
+          <path d="M12 3v12" />
+          <path d="m8 7 4-4 4 4" />
+          <path d="M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6" />
         </>
       );
   }

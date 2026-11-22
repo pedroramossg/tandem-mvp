@@ -4,6 +4,7 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
 import { ApolloMascot } from "@/components/apollo/ApolloMascot";
+import { PwaInstallGate } from "@/components/pwa/PwaInstallGate";
 import { AppIcon } from "@/components/ui/AppIcon";
 import { GroupedSection } from "@/components/ui/GroupedSection";
 import {
@@ -29,7 +30,7 @@ function mapAuthError(rawError: string | undefined, mode: AuthMode): string {
     return "E-mail ou senha incorretos.";
   }
   if (lower.includes("invalid invite secret")) {
-    return "Chave secreta do casal inválida.";
+    return "Código de convite ou chave do casal inválida. Confira o código com seu par.";
   }
   if (lower.includes("cap reached")) {
     return "Este Tandem já atingiu o limite máximo de 2 contas.";
@@ -58,6 +59,7 @@ export default function LoginPage() {
   const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
   const [inviteSecret, setInviteSecret] = useState("");
+  const [urlInviteCode, setUrlInviteCode] = useState<string | null>(null);
   const [timezone, setTimezone] = useState("America/Sao_Paulo");
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -72,6 +74,36 @@ export default function LoginPage() {
       }
     } catch {
       setTimezone("America/Sao_Paulo");
+    }
+  }, []);
+
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const codeParam = params.get("code")?.trim().toUpperCase();
+      if (codeParam && codeParam.length >= 6) {
+        setUrlInviteCode(codeParam);
+        setMode("register");
+        setInviteSecret(codeParam);
+        try {
+          window.localStorage.setItem("tandem_pending_pair_code", codeParam);
+        } catch {
+          // Safe no-op if localStorage is restricted
+        }
+        return;
+      }
+
+      const storedCode = window.localStorage
+        .getItem("tandem_pending_pair_code")
+        ?.trim()
+        .toUpperCase();
+      if (storedCode && storedCode.length >= 6) {
+        setUrlInviteCode(storedCode);
+        setMode("register");
+        setInviteSecret(storedCode);
+      }
+    } catch {
+      // Safe no-op if URL/localStorage access fails
     }
   }, []);
 
@@ -174,6 +206,11 @@ export default function LoginPage() {
       }
 
       setSucceeded(true);
+      try {
+        window.localStorage.removeItem("tandem_pending_pair_code");
+      } catch {
+        // Safe no-op if localStorage is restricted
+      }
       triggerHaptic("confirm");
       showApolloSuccess(
         mode === "login" ? "Bem-vindo de volta!" : "Conta criada!",
@@ -204,7 +241,7 @@ export default function LoginPage() {
     : { duration: 0.24, ease: [0.22, 1, 0.36, 1] as const };
 
   return (
-    <>
+    <PwaInstallGate inviteCode={urlInviteCode || (inviteSecret.trim() || null)}>
       <AnimatePresence>
         {isSplashVisible && (
           <motion.div
@@ -307,8 +344,8 @@ export default function LoginPage() {
           </h1>
           <p className="mt-1.5 max-w-[300px] text-[14px] leading-snug text-[var(--text-secondary)]">
             {mode === "login"
-              ? "Dieta, treino de força e duelo 1v1 de consistência."
-              : "Acesso exclusivo para vocês dois com chave secreta."}
+              ? "Dieta, treino de força e sequência diária do casal."
+              : "Acesso exclusivo para vocês dois com código de convite."}
           </p>
         </div>
 
@@ -503,15 +540,17 @@ export default function LoginPage() {
                     />
                     <div className="flex-1">
                       <span className="block text-[11px] font-medium uppercase tracking-[0.04em] text-[var(--text-muted)]">
-                        Chave secreta do casal
+                        Código de convite ou chave do casal
                       </span>
                       <input
-                        type="password"
+                        type="text"
                         name="inviteSecret"
                         required
                         maxLength={256}
                         autoComplete="off"
-                        placeholder="Segredo compartilhado de acesso"
+                        autoCapitalize="characters"
+                        spellCheck={false}
+                        placeholder="Cole o código do seu par (ou chave secreta)"
                         value={inviteSecret}
                         onChange={(e) => setInviteSecret(e.target.value)}
                         className="w-full bg-transparent text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus-visible:outline-none"
@@ -587,6 +626,6 @@ export default function LoginPage() {
           Sessão protegida com cookies criptografados. Apenas 2 contas permitidas.
         </p>
       </motion.div>
-    </>
+    </PwaInstallGate>
   );
 }

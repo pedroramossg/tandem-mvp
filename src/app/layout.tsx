@@ -27,6 +27,13 @@ export const metadata: Metadata = {
   title: "Tandem",
   description: "Dieta, treino de força e streak 1v1 para casais com o Apollo.",
   manifest: "/manifest.webmanifest",
+  icons: {
+    apple: [{ url: "/apple-touch-icon.png", sizes: "180x180", type: "image/png" }],
+    icon: [
+      { url: "/apple-touch-icon.png", sizes: "180x180", type: "image/png" },
+      { url: "/icon-512.png", sizes: "512x512", type: "image/png" },
+    ],
+  },
   appleWebApp: {
     capable: true,
     statusBarStyle: "black-translucent",

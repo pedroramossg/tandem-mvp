@@ -75,7 +75,8 @@ export default function HojePage() {
     try {
       const res = await fetch("/api/today", { cache: "no-store" });
       if (res.status === 401) {
-        router.replace("/login");
+        const search = typeof window !== "undefined" ? window.location.search : "";
+        router.replace(`/login${search}`);
         return;
       }
       if (!res.ok) {
