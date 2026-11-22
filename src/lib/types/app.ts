@@ -205,6 +205,14 @@ export interface NotificationPrefs {
   pushPartnerEvents: boolean;
 }
 
+export interface HabitDayRecord {
+  date: string;
+  label: string;
+  dayNumber: number;
+  completed: boolean;
+  isToday: boolean;
+}
+
 export interface MeProfileResponse {
   user: {
     id: string;
@@ -230,6 +238,7 @@ export interface MeProfileResponse {
       avatarUrl: string | null;
     } | null;
   } | null;
+  habitDays?: HabitDayRecord[];
 }
 
 export type ReactionType = "flame" | "clap" | "heart" | "flex";
@@ -239,6 +248,16 @@ export interface FeedReactionSummary {
   reaction: ReactionType;
   count: number;
   reactedByMe: boolean;
+}
+
+export interface FeedCommentItem {
+  id: string;
+  postId: string;
+  authorId: string;
+  authorName: string;
+  authorAvatarUrl: string | null;
+  body: string;
+  createdAt: string;
 }
 
 export interface FeedPostClientItem {
@@ -254,5 +273,6 @@ export interface FeedPostClientItem {
   metadata: Record<string, unknown>;
   createdAt: string;
   reactions: FeedReactionSummary[];
+  comments?: FeedCommentItem[];
 }
 

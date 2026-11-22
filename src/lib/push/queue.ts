@@ -12,6 +12,8 @@ export const PUSH_QUEUE_NAME = "tandem-push";
 export type PushJobType =
   | "nudge"
   | "feed_post"
+  | "feed_comment"
+  | "feed_reaction"
   | "meal_reminder"
   | "streak_warning"
   | "midnight_rollover";
@@ -42,6 +44,24 @@ export type PushJobData =
       authorName: string;
       postType: "meal" | "workout" | "streak" | "chat";
       preview?: string | null;
+    }
+  | {
+      type: "feed_comment";
+      userId: string;
+      coupleId: string;
+      postId: string;
+      authorId: string;
+      authorName: string;
+      commentPreview: string;
+    }
+  | {
+      type: "feed_reaction";
+      userId: string;
+      coupleId: string;
+      postId: string;
+      actorId: string;
+      actorName: string;
+      reactionLabel: string;
     }
   | {
       type: "meal_reminder";
@@ -234,6 +254,20 @@ export function buildPushPayload(
         tag: `tandem-feed-${job.postId}`.slice(0, 64),
       };
     }
+    case "feed_comment":
+      return {
+        title: `${job.authorName} comentou no seu post`,
+        body: job.commentPreview.slice(0, 180),
+        url: "/tandem",
+        tag: `tandem-comment-${job.postId}`.slice(0, 64),
+      };
+    case "feed_reaction":
+      return {
+        title: `${job.actorName} reagiu no Tandem`,
+        body: `Curtiu sua publicação com ${job.reactionLabel}!`,
+        url: "/tandem",
+        tag: `tandem-react-${job.postId}`.slice(0, 64),
+      };
     case "meal_reminder":
       return {
         title: "Apollo está de olho na dieta",

@@ -60,6 +60,7 @@ import {
 } from "../src/lib/social/feed-helpers";
 import {
   isAllowedPushEndpoint,
+  buildPushPayload,
   enqueuePushNotification,
   sendWebPushToUser,
   resetPushQueueForTests,
@@ -71,6 +72,7 @@ import {
 } from "../src/worker/index";
 import { GET as feedGet } from "../src/app/api/social/feed/route";
 import { POST as postsPost } from "../src/app/api/social/posts/route";
+import { POST as commentsPost } from "../src/app/api/social/comments/route";
 import { POST as reactionsPost } from "../src/app/api/social/reactions/route";
 import {
   GET as nudgesGet,
@@ -241,10 +243,14 @@ describe("Social Feed Security, IDOR, Push & Worker", () => {
     );
   });
 
-  it("sanitizes mediaUrl to allow only local /api/uploads/<uuid>_<uuid>.webp paths", () => {
+  it("sanitizes mediaUrl to allow only local /api/uploads/<uuid>_<uuid>.webp and avatar_<uuid>_<uuid>.webp paths", () => {
     const valid = `/api/uploads/${COUPLE_A_ID}_${FILE_UUID}.webp`;
     expect(sanitizeMediaUrl(valid)).toBe(valid);
     expect(sanitizeMediaUrl(valid.toUpperCase())).toBe(valid);
+
+    const validAvatar = `/api/uploads/avatar_${USER_A_ID}_${FILE_UUID}.webp`;
+    expect(sanitizeMediaUrl(validAvatar)).toBe(validAvatar);
+    expect(sanitizeMediaUrl(validAvatar.toUpperCase())).toBe(validAvatar);
 
     expect(sanitizeMediaUrl(null)).toBeNull();
     expect(sanitizeMediaUrl(undefined)).toBeNull();
@@ -323,7 +329,7 @@ describe("Social Feed Security, IDOR, Push & Worker", () => {
     );
     expect(badLimit.status).toBe(400);
 
-    // 5. Valid feed fetch with 2 posts -> 1 auth + 1 posts + 1 batch reactions = 3 SQL queries total
+    // 5. Valid feed fetch with 2 posts -> 1 auth + 1 posts + 1 batch reactions + 1 batch comments = 4 SQL queries total
     vi.clearAllMocks();
     mockGetCachedJson.mockResolvedValueOnce(null);
     mockActiveSession();
@@ -373,7 +379,7 @@ describe("Social Feed Security, IDOR, Push & Worker", () => {
     );
     expect(okFeed.status).toBe(200);
     expect(okFeed.headers.get("cache-control")).toBe("private, no-store");
-    expect(mockQuery).toHaveBeenCalledTimes(3);
+    expect(mockQuery).toHaveBeenCalledTimes(4);
 
     const reactionsSqlCall = mockQuery.mock.calls[2]?.[0] as string;
     expect(reactionsSqlCall).toContain("post_id = ANY($1::uuid[])");
@@ -1194,5 +1200,374 @@ describe("Social Feed Security, IDOR, Push & Worker", () => {
     await expect(firstShutdown).resolves.toBeUndefined();
     delete process.env.REDIS_URL;
     resetPushQueueForTests();
+  });
+
+  it("enforces IDOR/CSRF/validation on POST /api/social/comments, attaches batch comments on GET /api/social/feed, and enqueues feed_comment push", async () => {
+    // 1. CSRF rejected -> 403
+    const csrfRes = await commentsPost(
+      new NextRequest("http://localhost:3000/api/social/comments", {
+        method: "POST",
+        headers: { origin: "https://evil.com", cookie: makeAuthCookie() },
+        body: JSON.stringify({ postId: POST_1_ID, body: "Oi" }),
+      })
+    );
+    expect(csrfRes.status).toBe(403);
+
+    // 2. Null byte or empty body -> 400
+    mockActiveSession();
+    const badBodyRes = await commentsPost(
+      new NextRequest("http://localhost:3000/api/social/comments", {
+        method: "POST",
+        headers: {
+          origin: "http://localhost:3000",
+          "content-type": "application/json",
+          cookie: makeAuthCookie(),
+        },
+        body: JSON.stringify({ postId: POST_1_ID, body: "bad\0comment" }),
+      })
+    );
+    expect(badBodyRes.status).toBe(400);
+
+    // 3. Cross-couple post IDOR -> 403 + audit log social.comment.idor_attempt
+    mockActiveSession();
+    const idorAuditCalls: unknown[][] = [];
+    mockWithTransaction.mockImplementationOnce(async (fn) =>
+      fn({
+        query: vi.fn(async (sql: string, params: unknown[] = []) => {
+          if (sql.includes("FROM feed_posts")) {
+            return {
+              rows: [{ id: POST_1_ID, couple_id: COUPLE_B_ID, author_id: USER_B_ID }],
+            };
+          }
+          if (sql.includes("INSERT INTO audit_logs")) {
+            idorAuditCalls.push(params);
+          }
+          return { rows: [] };
+        }),
+      })
+    );
+
+    const idorRes = await commentsPost(
+      new NextRequest("http://localhost:3000/api/social/comments", {
+        method: "POST",
+        headers: {
+          origin: "http://localhost:3000",
+          "content-type": "application/json",
+          cookie: makeAuthCookie(),
+        },
+        body: JSON.stringify({ postId: POST_1_ID, body: "Tentativa IDOR" }),
+      })
+    );
+    expect(idorRes.status).toBe(403);
+    expect(idorAuditCalls[0]).toContain("social.comment.idor_attempt");
+
+    // 4. Partner comments on User A's post -> 201, invalidates cache, enqueues feed_comment push
+    process.env.REDIS_URL = "redis://localhost:6379";
+    mockActiveSession({ userId: USER_B_ID, coupleId: COUPLE_A_ID });
+    mockWithTransaction.mockImplementationOnce(async (fn) =>
+      fn({
+        query: vi.fn(async (sql: string) => {
+          if (sql.includes("FROM feed_posts")) {
+            return {
+              rows: [{ id: POST_1_ID, couple_id: COUPLE_A_ID, author_id: USER_A_ID }],
+            };
+          }
+          if (sql.includes("INSERT INTO post_comments")) {
+            return {
+              rows: [
+                {
+                  id: "991e8400-e29b-41d4-a716-446655440010",
+                  post_id: POST_1_ID,
+                  user_id: USER_B_ID,
+                  body: "Parabéns pelo treino!",
+                  created_at: "2026-11-22T12:00:00.000Z",
+                  author_display_name: "Ana",
+                  author_avatar_url: `/api/uploads/avatar_${USER_B_ID}_${FILE_UUID}.webp`,
+                  partner_id: USER_A_ID,
+                },
+              ],
+            };
+          }
+          return { rows: [] };
+        }),
+      })
+    );
+
+    const okCommentRes = await commentsPost(
+      new NextRequest("http://localhost:3000/api/social/comments", {
+        method: "POST",
+        headers: {
+          origin: "http://localhost:3000",
+          "content-type": "application/json",
+          cookie: makeAuthCookie(USER_B_ID, COUPLE_A_ID),
+        },
+        body: JSON.stringify({ postId: POST_1_ID, body: "Parabéns pelo treino!" }),
+      })
+    );
+    expect(okCommentRes.status).toBe(201);
+    const okCommentBody = await okCommentRes.json();
+    expect(okCommentBody.comment).toEqual({
+      id: "991e8400-e29b-41d4-a716-446655440010",
+      postId: POST_1_ID,
+      authorId: USER_B_ID,
+      authorName: "Ana",
+      authorAvatarUrl: `/api/uploads/avatar_${USER_B_ID}_${FILE_UUID}.webp`,
+      body: "Parabéns pelo treino!",
+      createdAt: "2026-11-22T12:00:00.000Z",
+    });
+    expect(mockDelCacheKeys).toHaveBeenCalledWith(`feed:${COUPLE_A_ID}:p1`);
+    expect(mockQueueAdd).toHaveBeenCalledWith(
+      "feed_comment",
+      expect.objectContaining({
+        type: "feed_comment",
+        userId: USER_A_ID,
+        coupleId: COUPLE_A_ID,
+        postId: POST_1_ID,
+        authorId: USER_B_ID,
+        authorName: "Ana",
+        commentPreview: "Parabéns pelo treino!",
+      }),
+      expect.any(Object)
+    );
+
+    // 5. Post author commenting on own post -> 201 without self-notification
+    vi.clearAllMocks();
+    mockActiveSession({ userId: USER_A_ID, coupleId: COUPLE_A_ID });
+    mockWithTransaction.mockImplementationOnce(async (fn) =>
+      fn({
+        query: vi.fn(async (sql: string) => {
+          if (sql.includes("FROM feed_posts")) {
+            return {
+              rows: [{ id: POST_1_ID, couple_id: COUPLE_A_ID, author_id: USER_A_ID }],
+            };
+          }
+          if (sql.includes("INSERT INTO post_comments")) {
+            return {
+              rows: [
+                {
+                  id: "991e8400-e29b-41d4-a716-446655440011",
+                  post_id: POST_1_ID,
+                  user_id: USER_A_ID,
+                  body: "Valeu!",
+                  created_at: "2026-11-22T12:05:00.000Z",
+                  author_display_name: "Pedro",
+                  author_avatar_url: null,
+                  partner_id: USER_B_ID,
+                },
+              ],
+            };
+          }
+          return { rows: [] };
+        }),
+      })
+    );
+    const selfCommentRes = await commentsPost(
+      new NextRequest("http://localhost:3000/api/social/comments", {
+        method: "POST",
+        headers: {
+          origin: "http://localhost:3000",
+          "content-type": "application/json",
+          cookie: makeAuthCookie(USER_A_ID, COUPLE_A_ID),
+        },
+        body: JSON.stringify({ postId: POST_1_ID, body: "Valeu!" }),
+      })
+    );
+    expect(selfCommentRes.status).toBe(201);
+    expect(mockQueueAdd).not.toHaveBeenCalled();
+
+    // 6. GET /api/social/feed hydrates avatars & attaches batch-loaded comments
+    vi.clearAllMocks();
+    mockGetCachedJson.mockResolvedValueOnce(null);
+    mockActiveSession();
+    mockQuery
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            id: POST_1_ID,
+            couple_id: COUPLE_A_ID,
+            author_id: USER_A_ID,
+            post_type: "meal",
+            ref_id: null,
+            caption: "Almoço",
+            media_url: null,
+            metadata_json: {},
+            created_at: "2026-11-22T11:00:00.000Z",
+            author_display_name: "Pedro",
+            author_avatar_url: `/api/uploads/avatar_${USER_A_ID}_${FILE_UUID}.webp`,
+          },
+        ],
+      })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            id: "991e8400-e29b-41d4-a716-446655440010",
+            post_id: POST_1_ID,
+            user_id: USER_B_ID,
+            body: "Top!",
+            created_at_iso: "2026-11-22T12:00:00.000Z",
+            author_display_name: "Ana",
+            author_avatar_url: `/api/uploads/avatar_${USER_B_ID}_${FILE_UUID}.webp`,
+          },
+        ],
+      });
+
+    const feedWithComments = await feedGet(
+      new NextRequest("http://localhost:3000/api/social/feed?limit=20", {
+        headers: { cookie: makeAuthCookie() },
+      })
+    );
+    expect(feedWithComments.status).toBe(200);
+    const feedJson = await feedWithComments.json();
+    expect(feedJson.items[0].authorAvatarUrl).toBe(
+      `/api/uploads/avatar_${USER_A_ID}_${FILE_UUID}.webp`
+    );
+    expect(feedJson.items[0].comments).toEqual([
+      {
+        id: "991e8400-e29b-41d4-a716-446655440010",
+        postId: POST_1_ID,
+        authorId: USER_B_ID,
+        authorName: "Ana",
+        authorAvatarUrl: `/api/uploads/avatar_${USER_B_ID}_${FILE_UUID}.webp`,
+        body: "Top!",
+        createdAt: "2026-11-22T12:00:00.000Z",
+      },
+    ]);
+  });
+
+  it("enqueues feed_reaction push on partner reaction and enforces pushPartnerEvents preference in worker", async () => {
+    process.env.REDIS_URL = "redis://localhost:6379";
+
+    // 1. Partner (USER_B_ID) reacts to USER_A_ID's post -> enqueues feed_reaction for USER_A_ID
+    mockActiveSession({ userId: USER_B_ID, coupleId: COUPLE_A_ID });
+    mockWithTransaction.mockImplementationOnce(async (fn) =>
+      fn({
+        query: vi.fn(async (sql: string) => {
+          if (sql.includes("FROM feed_posts")) {
+            return {
+              rows: [{ id: POST_1_ID, couple_id: COUPLE_A_ID, author_id: USER_A_ID }],
+            };
+          }
+          if (sql.includes("DELETE FROM post_reactions")) {
+            return { rows: [] };
+          }
+          if (sql.includes("INSERT INTO post_reactions")) {
+            return { rows: [{ id: "react-99" }] };
+          }
+          if (sql.includes("FROM post_reactions")) {
+            return { rows: [{ reaction: "heart", user_id: USER_B_ID }] };
+          }
+          if (sql.includes("FROM users")) {
+            return { rows: [{ display_name: "Ana" }] };
+          }
+          return { rows: [] };
+        }),
+      })
+    );
+
+    const reactRes = await reactionsPost(
+      new NextRequest("http://localhost:3000/api/social/reactions", {
+        method: "POST",
+        headers: {
+          origin: "http://localhost:3000",
+          "content-type": "application/json",
+          cookie: makeAuthCookie(USER_B_ID, COUPLE_A_ID),
+        },
+        body: JSON.stringify({ postId: POST_1_ID, reaction: "heart" }),
+      })
+    );
+    expect(reactRes.status).toBe(200);
+    expect(mockQueueAdd).toHaveBeenCalledWith(
+      "feed_reaction",
+      expect.objectContaining({
+        type: "feed_reaction",
+        userId: USER_A_ID,
+        coupleId: COUPLE_A_ID,
+        postId: POST_1_ID,
+        actorId: USER_B_ID,
+        actorName: "Ana",
+        reactionLabel: "Amei",
+      }),
+      expect.any(Object)
+    );
+
+    // 2. buildPushPayload shapes for feed_comment & feed_reaction
+    expect(
+      buildPushPayload({
+        type: "feed_comment",
+        userId: USER_A_ID,
+        coupleId: COUPLE_A_ID,
+        postId: POST_1_ID,
+        authorId: USER_B_ID,
+        authorName: "Ana",
+        commentPreview: "Mandou muito!",
+      })
+    ).toEqual({
+      title: "Ana comentou no seu post",
+      body: "Mandou muito!",
+      url: "/tandem",
+      tag: `tandem-comment-${POST_1_ID}`,
+    });
+
+    expect(
+      buildPushPayload({
+        type: "feed_reaction",
+        userId: USER_A_ID,
+        coupleId: COUPLE_A_ID,
+        postId: POST_1_ID,
+        actorId: USER_B_ID,
+        actorName: "Ana",
+        reactionLabel: "Amei",
+      })
+    ).toEqual({
+      title: "Ana reagiu no Tandem",
+      body: "Curtiu sua publicação com Amei!",
+      url: "/tandem",
+      tag: `tandem-react-${POST_1_ID}`,
+    });
+
+    // 3. Worker enforces pushPartnerEvents: false for feed_comment and feed_reaction
+    vi.clearAllMocks();
+    mockQuery.mockResolvedValueOnce({
+      rows: [{ notification_prefs: { pushPartnerEvents: false } }],
+    });
+    const skippedComment = await processPushJob({
+      name: "feed_comment",
+      data: {
+        type: "feed_comment",
+        userId: USER_A_ID,
+        coupleId: COUPLE_A_ID,
+        postId: POST_1_ID,
+        authorId: USER_B_ID,
+        authorName: "Ana",
+        commentPreview: "Oi",
+      },
+    } as never);
+    expect(skippedComment).toEqual({
+      skipped: true,
+      reason: "partner_events_disabled",
+    });
+    expect(mockWebPushSendNotification).not.toHaveBeenCalled();
+
+    mockQuery.mockResolvedValueOnce({
+      rows: [{ notification_prefs: { pushPartnerEvents: false } }],
+    });
+    const skippedReaction = await processPushJob({
+      name: "feed_reaction",
+      data: {
+        type: "feed_reaction",
+        userId: USER_A_ID,
+        coupleId: COUPLE_A_ID,
+        postId: POST_1_ID,
+        actorId: USER_B_ID,
+        actorName: "Ana",
+        reactionLabel: "Fogo",
+      },
+    } as never);
+    expect(skippedReaction).toEqual({
+      skipped: true,
+      reason: "partner_events_disabled",
+    });
+    expect(mockWebPushSendNotification).not.toHaveBeenCalled();
   });
 });

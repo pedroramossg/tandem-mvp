@@ -17,8 +17,11 @@ import { clearAuthCookies } from "@/lib/security/session";
 import { safeInvalidateFeedCache } from "@/lib/social/feed-helpers";
 import {
   getLocalDateInfo,
+  normalizeDateString,
   safeInvalidateTodayCache,
+  shiftLocalDate,
 } from "@/lib/streak/engine";
+import type { HabitDayRecord } from "@/lib/types/app";
 
 const HH_MM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
@@ -157,11 +160,63 @@ export async function GET(req: NextRequest) {
         }
       : null;
 
+    let habitDays: HabitDayRecord[] = [];
+    try {
+      const dateInfo = getLocalDateInfo(row.timezone);
+      const startDate = shiftLocalDate(dateInfo.localDate, -27);
+      const habitRes = await query<{ active_date: string | Date }>(
+        `
+        SELECT DISTINCT logged_date::text AS active_date
+        FROM meal_logs
+        WHERE user_id = $1
+          AND logged_date >= $2::date
+          AND logged_date <= $3::date
+        UNION
+        SELECT DISTINCT (finished_at AT TIME ZONE $4)::date::text AS active_date
+        FROM workout_sessions
+        WHERE user_id = $1
+          AND finished_at IS NOT NULL
+          AND (finished_at AT TIME ZONE $4)::date >= $2::date
+          AND (finished_at AT TIME ZONE $4)::date <= $3::date
+        `,
+        [row.id, startDate, dateInfo.localDate, dateInfo.timezone]
+      );
+
+      if (habitRes && Array.isArray(habitRes.rows)) {
+        const activeDates = new Set<string>();
+        for (const r of habitRes.rows) {
+          const normalized = normalizeDateString(r.active_date);
+          if (normalized) {
+            activeDates.add(normalized);
+          }
+        }
+
+        const weekdayLabels = ["D", "S", "T", "Q", "Q", "S", "S"] as const;
+        habitDays = Array.from({ length: 28 }, (_, idx) => {
+          const dateStr = shiftLocalDate(startDate, idx);
+          const [y, m, d] = dateStr
+            .split("-")
+            .map((part) => Number.parseInt(part, 10));
+          const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+          return {
+            date: dateStr,
+            label: weekdayLabels[dow] ?? "",
+            dayNumber: d,
+            completed: activeDates.has(dateStr),
+            isToday: dateStr === dateInfo.localDate,
+          };
+        });
+      }
+    } catch {
+      habitDays = [];
+    }
+
     const res = jsonNoStore(
       {
         user: sanitizeUser(row),
         coupleId: row.couple_id ?? null,
         couple,
+        habitDays,
       },
       200
     );
@@ -241,12 +296,19 @@ export async function PATCH(req: NextRequest) {
   }
 
   try {
-    const res = await query<PublicUserRow & { prev_timezone?: string | null }>(
+    const res = await query<
+      PublicUserRow & { prev_timezone?: string | null; couple_id?: string | null }
+    >(
       `
       WITH prev AS (
-        SELECT timezone AS prev_timezone
-        FROM users
-        WHERE id = $1
+        SELECT
+          u.timezone AS prev_timezone,
+          c.id AS couple_id
+        FROM users u
+        LEFT JOIN couples c
+          ON c.partner_a_id = u.id OR c.partner_b_id = u.id
+        WHERE u.id = $1
+        LIMIT 1
       ),
       upd AS (
         UPDATE users
@@ -272,7 +334,8 @@ export async function PATCH(req: NextRequest) {
       )
       SELECT
         upd.*,
-        prev.prev_timezone
+        prev.prev_timezone,
+        prev.couple_id
       FROM upd
       CROSS JOIN prev
       `,
@@ -302,8 +365,9 @@ export async function PATCH(req: NextRequest) {
     ).localDate;
     const newLocalDate = getLocalDateInfo(updated.timezone).localDate;
     await safeInvalidateTodayCache(auth.userId, oldLocalDate, newLocalDate);
-    if (auth.coupleId && (hasAvatarUrl || data.displayName !== undefined)) {
-      await safeInvalidateFeedCache(auth.coupleId);
+    const coupleId = auth.coupleId ?? updated.couple_id ?? null;
+    if (coupleId && (hasAvatarUrl || data.displayName !== undefined)) {
+      await safeInvalidateFeedCache(coupleId);
     }
 
     return applyRefreshedCookies(

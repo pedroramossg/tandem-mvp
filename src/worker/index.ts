@@ -237,7 +237,12 @@ export async function processPushJob(
     return { skipped: true, reason: "missing_job_data" };
   }
 
-  if (data.type === "nudge" || data.type === "feed_post") {
+  if (
+    data.type === "nudge" ||
+    data.type === "feed_post" ||
+    data.type === "feed_comment" ||
+    data.type === "feed_reaction"
+  ) {
     const prefRes = await query<{ notification_prefs: unknown }>(
       `SELECT notification_prefs FROM users WHERE id = $1 LIMIT 1`,
       [data.userId]

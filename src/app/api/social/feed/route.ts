@@ -19,6 +19,7 @@ import {
   sanitizeMediaUrl,
   toViewerFeedPost,
   type CachedFeedPostItem,
+  type FeedCommentItem,
   type FeedPostType,
 } from "@/lib/social/feed-helpers";
 
@@ -56,6 +57,17 @@ interface FeedReactionRow {
   post_id: string;
   user_id: string;
   reaction: string;
+}
+
+interface FeedCommentRow {
+  id: string;
+  post_id: string;
+  user_id: string;
+  body: string;
+  created_at?: string | Date;
+  created_at_iso?: string | null;
+  author_display_name: string;
+  author_avatar_url: string | null;
 }
 
 export async function GET(req: NextRequest) {
@@ -191,31 +203,72 @@ export async function GET(req: NextRequest) {
       string,
       Array<{ reaction: string; userId: string }>
     >();
+    const commentsByPostId = new Map<string, FeedCommentItem[]>();
 
     if (postIds.length > 0) {
-      // Single batch query for all page reactions (zero N+1)
-      const reactionsRes = await query<FeedReactionRow>(
-        `
-        SELECT
-          pr.post_id,
-          pr.user_id,
-          pr.reaction
-        FROM post_reactions pr
-        INNER JOIN feed_posts fp ON fp.id = pr.post_id
-        WHERE pr.post_id = ANY($1::uuid[])
-          AND fp.couple_id = $2
-        ORDER BY pr.created_at ASC
-        `,
-        [postIds, coupleId]
-      );
+      // Single batch query per relation for all page reactions & comments (zero N+1)
+      const [reactionsRes, commentsRes] = await Promise.all([
+        query<FeedReactionRow>(
+          `
+          SELECT
+            pr.post_id,
+            pr.user_id,
+            pr.reaction
+          FROM post_reactions pr
+          INNER JOIN feed_posts fp ON fp.id = pr.post_id
+          WHERE pr.post_id = ANY($1::uuid[])
+            AND fp.couple_id = $2
+          ORDER BY pr.created_at ASC
+          `,
+          [postIds, coupleId]
+        ),
+        query<FeedCommentRow>(
+          `
+          SELECT
+            pc.id,
+            pc.post_id,
+            pc.user_id,
+            pc.body,
+            to_char(pc.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at_iso,
+            pc.created_at,
+            u.display_name AS author_display_name,
+            u.avatar_url AS author_avatar_url
+          FROM post_comments pc
+          INNER JOIN users u ON u.id = pc.user_id
+          WHERE pc.post_id = ANY($1::uuid[])
+            AND pc.couple_id = $2
+          ORDER BY pc.created_at ASC
+          `,
+          [postIds, coupleId]
+        ),
+      ]);
 
-      for (const r of reactionsRes.rows) {
+      for (const r of reactionsRes.rows ?? []) {
         let list = reactionsByPostId.get(r.post_id);
         if (!list) {
           list = [];
           reactionsByPostId.set(r.post_id, list);
         }
         list.push({ reaction: r.reaction, userId: r.user_id });
+      }
+
+      for (const c of commentsRes?.rows ?? []) {
+        let list = commentsByPostId.get(c.post_id);
+        if (!list) {
+          list = [];
+          commentsByPostId.set(c.post_id, list);
+        }
+        list.push({
+          id: c.id,
+          postId: c.post_id,
+          authorId: c.user_id,
+          authorName: c.author_display_name,
+          authorAvatarUrl: sanitizeMediaUrl(c.author_avatar_url),
+          body: c.body,
+          createdAt: normalizeFeedTimestamp(
+            c.created_at_iso ?? c.created_at ?? new Date()
+          ),
+        });
       }
     }
 
@@ -237,6 +290,7 @@ export async function GET(req: NextRequest) {
           : {},
       createdAt: normalizeFeedTimestamp(row.created_at_iso ?? row.created_at ?? new Date()),
       reactionUsers: groupReactionBuckets(reactionsByPostId.get(row.id) ?? []),
+      comments: commentsByPostId.get(row.id) ?? [],
     }));
 
     const lastItem = cachedItems[cachedItems.length - 1];

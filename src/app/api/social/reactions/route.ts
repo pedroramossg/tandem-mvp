@@ -13,9 +13,11 @@ import { UUID_PATTERN } from "@/lib/security/magic-bytes";
 import { parseJsonBody } from "@/lib/security/schemas";
 import { getRequestSignals } from "@/lib/security/session";
 import {
+  REACTION_LABELS,
   REACTION_TYPES,
   assertSameCouple,
   groupReactionBuckets,
+  safeEnqueueReactionPush,
   safeInvalidateFeedCache,
   toViewerReactions,
   type FeedReactionSummary,
@@ -33,6 +35,8 @@ type ReactionTxOutcome =
   | {
       ok: true;
       postId: string;
+      postAuthorId: string | null;
+      actorName: string;
       reaction: ReactionType;
       active: boolean;
       reactions: FeedReactionSummary[];
@@ -103,9 +107,13 @@ export async function POST(req: NextRequest) {
 
   try {
     const outcome = await withTransaction<ReactionTxOutcome>(async (tx) => {
-      const postRes = await tx.query<{ id: string; couple_id: string }>(
+      const postRes = await tx.query<{
+        id: string;
+        couple_id: string;
+        author_id: string | null;
+      }>(
         `
-        SELECT id, couple_id
+        SELECT id, couple_id, author_id
         FROM feed_posts
         WHERE id = $1
         FOR UPDATE
@@ -169,6 +177,15 @@ export async function POST(req: NextRequest) {
         [postId]
       );
 
+      let actorName = "Seu par";
+      if (active && postRow.author_id && postRow.author_id !== auth.userId) {
+        const actorRes = await tx.query<{ display_name: string }>(
+          `SELECT display_name FROM users WHERE id = $1 LIMIT 1`,
+          [auth.userId]
+        );
+        actorName = actorRes.rows[0]?.display_name ?? actorName;
+      }
+
       const buckets = groupReactionBuckets(
         allReactionsRes.rows.map((r) => ({
           reaction: r.reaction,
@@ -179,6 +196,8 @@ export async function POST(req: NextRequest) {
       return {
         ok: true,
         postId,
+        postAuthorId: postRow.author_id ?? null,
+        actorName,
         reaction,
         active,
         reactions: toViewerReactions(buckets, auth.userId),
@@ -193,6 +212,21 @@ export async function POST(req: NextRequest) {
     }
 
     await safeInvalidateFeedCache(coupleId);
+
+    if (
+      outcome.active &&
+      outcome.postAuthorId &&
+      outcome.postAuthorId !== auth.userId
+    ) {
+      await safeEnqueueReactionPush({
+        partnerId: outcome.postAuthorId,
+        coupleId,
+        postId: outcome.postId,
+        actorId: auth.userId,
+        actorName: outcome.actorName,
+        reactionLabel: REACTION_LABELS[outcome.reaction],
+      });
+    }
 
     return applyRefreshedCookies(
       jsonNoStore(
