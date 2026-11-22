@@ -2,14 +2,20 @@
 
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import Link from "next/link";
-import { useCallback, useEffect, useState, type MouseEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent,
+} from "react";
 import {
   ApolloMascot,
   type ApolloMoodGlow,
   type ApolloState,
 } from "@/components/apollo/ApolloMascot";
 import { AnimatedNumber } from "@/components/ui/AnimatedNumber";
-import { AppIcon, IconSwap, type AppIconName } from "@/components/ui/AppIcon";
+import { AppIcon, IconSwap } from "@/components/ui/AppIcon";
 import { GroupedSection } from "@/components/ui/GroupedSection";
 import { UserAvatar } from "@/components/ui/UserAvatar";
 import {
@@ -23,6 +29,8 @@ import type { StreakWeekDay } from "@/lib/types/app";
 export interface StreakTodaySummary {
   loggedSlotsCount: number;
   totalSlots: number;
+  requiredSlots?: number;
+  hasScheduledWorkoutToday?: boolean;
   workoutDone: boolean;
   workoutLabel: string | null;
   waterMl: number;
@@ -57,57 +65,29 @@ type ModalStage = "splash" | "hub";
 
 const DEFAULT_WEEK_LABELS = ["S", "T", "Q", "Q", "S", "S", "D"] as const;
 const SPLASH_AUTO_ADVANCE_MS = 2400;
+const APOLLO_CHEER_DURATION_MS = 1600;
 
-interface MoodPresentation {
-  moodGlow: ApolloMoodGlow;
-  chipLabel: string;
-  chipIcon: AppIconName;
-  chipClass: string;
-}
+const HERO_HALO_BACKGROUNDS: Record<Exclude<ApolloMoodGlow, "none">, string> = {
+  mint: "radial-gradient(circle, color-mix(in srgb, var(--accent-mint) 32%, transparent) 0%, color-mix(in srgb, var(--accent-violet) 12%, transparent) 48%, transparent 72%)",
+  amber:
+    "radial-gradient(circle, color-mix(in srgb, var(--accent-peach) 34%, transparent) 0%, color-mix(in srgb, var(--accent-mint) 12%, transparent) 48%, transparent 72%)",
+  ice: "radial-gradient(circle, color-mix(in srgb, var(--accent-violet) 32%, transparent) 0%, color-mix(in srgb, var(--accent-mint) 10%, transparent) 48%, transparent 72%)",
+  danger:
+    "radial-gradient(circle, color-mix(in srgb, var(--status-danger) 28%, transparent) 0%, color-mix(in srgb, var(--accent-peach) 10%, transparent) 48%, transparent 72%)",
+};
 
-function getMoodPresentation(apolloState: ApolloState): MoodPresentation {
-  if (apolloState === "frozen") {
-    return {
-      moodGlow: "ice",
-      chipLabel: "No gelo",
-      chipIcon: "snowflake",
-      chipClass:
-        "bg-[var(--accent-violet-soft)] text-[var(--accent-violet)] border border-[var(--accent-violet)]/30",
-    };
-  }
-
-  if (apolloState === "cry" || apolloState === "sad") {
-    return {
-      moodGlow: "danger",
-      chipLabel: "Em risco",
-      chipIcon: "timer",
-      chipClass:
-        "bg-[var(--status-danger-soft)] text-[var(--status-danger)] border border-[var(--status-danger-border)]",
-    };
-  }
-
+function getMoodGlow(apolloState: ApolloState): Exclude<ApolloMoodGlow, "none"> {
+  if (apolloState === "frozen") return "ice";
+  if (apolloState === "cry" || apolloState === "sad") return "danger";
   if (
     apolloState === "fire" ||
     apolloState === "laugh_wave" ||
     apolloState === "strong" ||
     apolloState === "flex"
   ) {
-    return {
-      moodGlow: "amber",
-      chipLabel: "Em chamas",
-      chipIcon: "flame",
-      chipClass:
-        "bg-[var(--accent-peach-soft)] text-[var(--accent-peach)] border border-[var(--accent-peach)]/30",
-    };
+    return "amber";
   }
-
-  return {
-    moodGlow: "mint",
-    chipLabel: "Duelo 1v1",
-    chipIcon: "bolt",
-    chipClass:
-      "bg-[var(--accent-mint-soft)] text-[var(--accent-mint-text)] border border-[var(--accent-mint-border)]",
-  };
+  return "mint";
 }
 
 function resolveModalApolloState(
@@ -140,8 +120,10 @@ export function StreakDuelWidget({
   const [nudgeSent, setNudgeSent] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [modalStage, setModalStage] = useState<ModalStage>("splash");
+  const [apolloCheer, setApolloCheer] = useState(false);
+  const cheerTimerRef = useRef<number | null>(null);
 
-  const mood = getMoodPresentation(apolloState);
+  const moodGlow = getMoodGlow(apolloState);
   const modalApolloState = resolveModalApolloState(
     apolloState,
     coupleStreak,
@@ -165,19 +147,47 @@ export function StreakDuelWidget({
 
   const loggedSlotsCount = todaySummary?.loggedSlotsCount ?? 0;
   const totalSlots = todaySummary?.totalSlots ?? 0;
+  const requiredSlots = todaySummary?.requiredSlots ?? 0;
+  const hasScheduledWorkoutToday =
+    todaySummary?.hasScheduledWorkoutToday ?? false;
   const waterMl = todaySummary?.waterMl ?? 0;
   const workoutDone = todaySummary?.workoutDone ?? false;
 
+  const clearCheerTimer = useCallback(() => {
+    if (cheerTimerRef.current !== null) {
+      window.clearTimeout(cheerTimerRef.current);
+      cheerTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => clearCheerTimer();
+  }, [clearCheerTimer]);
+
   const openModal = useCallback(() => {
     triggerHaptic("light");
+    clearCheerTimer();
+    setApolloCheer(false);
     setModalStage("splash");
     setModalOpen(true);
-  }, []);
+  }, [clearCheerTimer]);
 
   const closeModal = useCallback(() => {
     triggerHaptic("light");
+    clearCheerTimer();
+    setApolloCheer(false);
     setModalOpen(false);
-  }, []);
+  }, [clearCheerTimer]);
+
+  const handleApolloTap = useCallback(() => {
+    triggerHaptic("light");
+    clearCheerTimer();
+    setApolloCheer(true);
+    cheerTimerRef.current = window.setTimeout(() => {
+      setApolloCheer(false);
+      cheerTimerRef.current = null;
+    }, APOLLO_CHEER_DURATION_MS);
+  }, [clearCheerTimer]);
 
   useEffect(() => {
     if (!modalOpen) return;
@@ -252,17 +262,55 @@ export function StreakDuelWidget({
     }
   };
 
-  const dailyMissionProgressPct = (() => {
-    const dietRatio =
-      totalSlots > 0 ? Math.min(1, loggedSlotsCount / Math.max(1, totalSlots * 0.8)) : 0;
-    const workoutRatio = workoutDone ? 1 : 0;
-    const combined = Math.round(((dietRatio * 0.65 + workoutRatio * 0.35) || milestoneFraction) * 100);
-    return Math.min(100, Math.max(me.completedToday ? 100 : 8, combined));
-  })();
+  const mealTarget = Math.max(1, requiredSlots || Math.ceil(totalSlots * 0.8));
+  const mealRatio =
+    totalSlots > 0 ? Math.min(1, loggedSlotsCount / mealTarget) : 0;
+
+  const dailyMissionProgressPct = Math.min(
+    100,
+    Math.max(
+      0,
+      hasScheduledWorkoutToday
+        ? Math.round((mealRatio * 0.7 + (workoutDone ? 1 : 0) * 0.3) * 100)
+        : Math.round(mealRatio * 100)
+    )
+  );
+
+  const meRecordPct =
+    me.longestStreak > 0
+      ? Math.min(100, Math.round((me.currentStreak / me.longestStreak) * 100))
+      : me.currentStreak > 0
+        ? 100
+        : 0;
+
+  const mealTilePct =
+    totalSlots > 0
+      ? Math.min(100, Math.round((loggedSlotsCount / totalSlots) * 100))
+      : 0;
+
+  const activeHubApolloState: ApolloState = apolloCheer
+    ? apolloState === "laugh_wave"
+      ? "fire"
+      : "laugh_wave"
+    : apolloState;
+
+  const bentoMotion = (index: number) =>
+    prefersReducedMotion
+      ? {}
+      : {
+          initial: { opacity: 0, y: 12, scale: 0.96 },
+          animate: { opacity: 1, y: 0, scale: 1 },
+          transition: {
+            type: "spring" as const,
+            stiffness: 320,
+            damping: 26,
+            delay: index * 0.045,
+          },
+        };
 
   return (
     <>
-      <section className="space-y-3" aria-label="Duelo de streak do casal">
+      <section className="space-y-3" aria-label="Sequência em dupla">
         <div
           role="button"
           tabIndex={0}
@@ -278,16 +326,13 @@ export function StreakDuelWidget({
         >
           {/* Compact 2-Column Horizontal Layout */}
           <div className="flex items-stretch justify-between gap-3">
-            {/* Left Column (~60%): Status tag, big streak number, progress bar, 7-day strip */}
+            {/* Left Column (~60%): Eyebrow, big streak number, progress bar, 7-day strip */}
             <div className="flex min-w-0 flex-[1.45] flex-col justify-between gap-2.5">
               <div className="flex items-center justify-between gap-2">
-                <span
-                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-semibold tracking-[0.04em] uppercase ${mood.chipClass}`}
-                >
-                  <AppIcon name={mood.chipIcon} filled size={11} />
-                  <span>{mood.chipLabel}</span>
+                <span className="text-[12px] font-semibold tracking-[0.01em] text-[var(--text-secondary)]">
+                  Sequência em dupla
                 </span>
-                <span className="font-lcd text-[11px] font-semibold text-[var(--text-secondary)]">
+                <span className="font-lcd text-[11px] font-semibold tabular-nums text-[var(--text-secondary)]">
                   {milestoneDays}/7
                 </span>
               </div>
@@ -379,7 +424,7 @@ export function StreakDuelWidget({
                 <ApolloMascot
                   state={apolloState}
                   size={108}
-                  moodGlow={mood.moodGlow}
+                  moodGlow={moodGlow}
                   priority
                 />
               </div>
@@ -485,7 +530,8 @@ export function StreakDuelWidget({
                     Conta ainda não pareada
                   </p>
                   <p className="text-[12px] text-[var(--text-secondary)]">
-                    Gere ou insira o código do casal para registrar refeições e treinos juntos.
+                    Gere ou insira o código do casal para registrar refeições e
+                    treinos juntos.
                   </p>
                 </div>
               </div>
@@ -539,7 +585,7 @@ export function StreakDuelWidget({
                       : { opacity: 0, scale: 1.03, filter: "blur(8px)" }
                   }
                   transition={{ duration: 0.34, ease: [0.22, 1, 0.36, 1] }}
-                  className="relative z-10 mx-auto flex min-h-full w-full max-w-md flex-1 flex-col justify-between px-6 pb-[max(24px,env(safe-area-inset-bottom))] pt-[max(16px,env(safe-area-inset-top))]"
+                  className="relative z-10 mx-auto flex min-h-full w-full max-w-md flex-1 flex-col justify-between px-6 pb-[max(24px,env(safe-area-inset-bottom))] pt-[max(44px,calc(env(safe-area-inset-top)+20px))]"
                 >
                   <div className="flex justify-end">
                     <button
@@ -628,7 +674,7 @@ export function StreakDuelWidget({
                       <ApolloMascot
                         state={modalApolloState}
                         size={210}
-                        moodGlow={mood.moodGlow}
+                        moodGlow={moodGlow}
                         priority
                       />
                     </motion.div>
@@ -664,7 +710,7 @@ export function StreakDuelWidget({
                       : { opacity: 0, filter: "blur(6px)" }
                   }
                   transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1] }}
-                  className="relative z-10 mx-auto flex min-h-full w-full max-w-md flex-1 flex-col gap-5 px-5 pb-[max(28px,env(safe-area-inset-bottom))] pt-[max(16px,env(safe-area-inset-top))]"
+                  className="relative z-10 mx-auto flex min-h-full w-full max-w-md flex-1 flex-col gap-5 px-5 pb-[max(28px,env(safe-area-inset-bottom))] pt-[max(44px,calc(env(safe-area-inset-top)+20px))]"
                 >
                   {/* Top Row */}
                   <div className="flex items-center justify-between gap-3">
@@ -680,7 +726,7 @@ export function StreakDuelWidget({
                           Olá, {myName}
                         </p>
                         <p className="text-[11px] font-medium text-[var(--text-secondary)]">
-                          Central do duelo 1v1
+                          Sequência em dupla
                         </p>
                       </div>
                     </div>
@@ -708,133 +754,297 @@ export function StreakDuelWidget({
                     </div>
                   </div>
 
-                  {/* Overlapping Giant Headline + Centered Apollo */}
-                  <div className="relative flex flex-col items-center justify-center py-2">
-                    <span
+                  {/* Premium Hero Centerpiece: Ambient Halo + Chrome DIA Headline + Levitating Apollo + 7-Day Pill Strip */}
+                  <div className="relative flex flex-col items-center justify-center pb-1 pt-1">
+                    <motion.div
                       aria-hidden="true"
-                      className="pointer-events-none absolute top-1/2 -translate-y-1/2 text-center text-[64px] font-black leading-none tracking-[-0.04em] text-[var(--text-primary)] opacity-20 select-none"
+                      className="pointer-events-none absolute top-1/2 h-64 w-64 -translate-y-1/2 rounded-full blur-2xl"
+                      style={{ background: HERO_HALO_BACKGROUNDS[moodGlow] }}
+                      animate={
+                        prefersReducedMotion
+                          ? undefined
+                          : {
+                              scale: apolloCheer
+                                ? [1, 1.18, 1.06]
+                                : [0.96, 1.08, 0.96],
+                              opacity: apolloCheer
+                                ? [0.75, 1, 0.85]
+                                : [0.55, 0.82, 0.55],
+                            }
+                      }
+                      transition={
+                        prefersReducedMotion
+                          ? { duration: 0 }
+                          : apolloCheer
+                            ? { duration: 0.6, ease: "easeOut" }
+                            : {
+                                duration: 3.8,
+                                repeat: Infinity,
+                                ease: "easeInOut",
+                              }
+                      }
+                    />
+
+                    <motion.span
+                      aria-hidden="true"
+                      initial={
+                        prefersReducedMotion ? false : { opacity: 0, y: 8 }
+                      }
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={
+                        prefersReducedMotion
+                          ? { duration: 0 }
+                          : { duration: 0.35, ease: [0.22, 1, 0.36, 1] }
+                      }
+                      className="relative z-0 -mb-9 select-none bg-gradient-to-b from-[var(--text-primary)] via-[var(--text-primary)]/90 to-[var(--text-primary)]/20 bg-clip-text text-center text-[76px] font-black leading-none tracking-[-0.05em] text-transparent sm:text-[86px]"
                     >
                       DIA {coupleStreak}
-                    </span>
-                    <div className="relative z-10">
-                      <ApolloMascot
-                        state={apolloState}
-                        size={160}
-                        moodGlow={mood.moodGlow}
-                        priority
-                      />
-                    </div>
-                    <span
-                      className={`mt-1 inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.04em] ${mood.chipClass}`}
+                    </motion.span>
+
+                    <motion.div
+                      className="relative z-10"
+                      animate={
+                        prefersReducedMotion ? undefined : { y: [0, -7, 0] }
+                      }
+                      transition={
+                        prefersReducedMotion
+                          ? { duration: 0 }
+                          : {
+                              duration: 3.2,
+                              repeat: Infinity,
+                              ease: "easeInOut",
+                            }
+                      }
                     >
-                      <AppIcon name={mood.chipIcon} filled size={12} />
-                      <span>
-                        {mood.chipLabel} · {coupleStreak}d juntos
-                      </span>
-                    </span>
+                      <motion.button
+                        type="button"
+                        onClick={handleApolloTap}
+                        aria-label="Interagir com Apollo"
+                        whileTap={
+                          prefersReducedMotion ? undefined : { scale: 0.92 }
+                        }
+                        animate={
+                          prefersReducedMotion
+                            ? undefined
+                            : { scale: apolloCheer ? [1, 1.12, 1.04] : 1 }
+                        }
+                        transition={
+                          prefersReducedMotion
+                            ? { duration: 0 }
+                            : { type: "spring", stiffness: 360, damping: 18 }
+                        }
+                        className="flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-full focus-visible:outline-none"
+                      >
+                        <ApolloMascot
+                          state={activeHubApolloState}
+                          size={172}
+                          moodGlow={moodGlow}
+                          priority
+                        />
+                      </motion.button>
+                    </motion.div>
+
+                    <motion.div
+                      initial={
+                        prefersReducedMotion ? false : { opacity: 0, y: 8 }
+                      }
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={
+                        prefersReducedMotion
+                          ? { duration: 0 }
+                          : {
+                              delay: 0.08,
+                              duration: 0.28,
+                              ease: [0.22, 1, 0.36, 1],
+                            }
+                      }
+                      className="relative z-10 mt-1 grid w-full max-w-[312px] grid-cols-7 gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-2)]/85 px-3.5 py-2 backdrop-blur-md"
+                      aria-label="Consistência semanal da dupla"
+                    >
+                      {displayWeek.map((day) => {
+                        const coupleDone = partner
+                          ? day.meCompleted && day.partnerCompleted
+                          : day.meCompleted;
+                        const partialDone =
+                          partner &&
+                          !coupleDone &&
+                          (day.meCompleted || day.partnerCompleted);
+
+                        return (
+                          <div
+                            key={day.date}
+                            className="flex flex-col items-center gap-1"
+                          >
+                            <span
+                              className={`text-[10px] font-semibold leading-none ${
+                                day.isToday
+                                  ? "text-[var(--text-primary)]"
+                                  : "text-[var(--text-muted)]"
+                              }`}
+                            >
+                              {day.label}
+                            </span>
+                            <span
+                              className={`flex h-5 w-5 items-center justify-center rounded-full transition-colors ${
+                                coupleDone
+                                  ? "bg-[var(--accent-mint)] text-[var(--accent-solid-fg)]"
+                                  : partialDone
+                                    ? "border border-[var(--accent-mint-border)] bg-[var(--accent-mint-soft)] text-[var(--accent-mint-text)]"
+                                    : day.isToday
+                                      ? "border border-[var(--border-hairline-strong)] bg-[var(--surface-3)]"
+                                      : "border border-[var(--border-hairline)] bg-transparent"
+                              }`}
+                            >
+                              {(coupleDone || partialDone) && (
+                                <AppIcon name="check" size={11} />
+                              )}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </motion.div>
                   </div>
 
-                  {/* Overview 2x2 Bento Tiles Grid */}
+                  {/* Staggered Overview 2x2 Bento Tiles Grid */}
                   <div className="grid grid-cols-2 gap-3">
-                    <div className="opal-ambient-card flex flex-col justify-between gap-2 p-4">
-                      <div className="flex items-center justify-between gap-1">
+                    <motion.div
+                      {...bentoMotion(0)}
+                      className="opal-ambient-card flex flex-col justify-between gap-2.5 p-4"
+                    >
+                      <div className="flex items-center justify-between gap-2">
                         <span className="text-[11px] font-semibold uppercase tracking-[0.04em] text-[var(--text-secondary)]">
                           Seu Streak
                         </span>
-                        <AppIcon
-                          name="flame"
-                          filled
-                          size={15}
-                          className="text-[var(--accent-mint-text)]"
-                        />
+                        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--accent-peach-soft)] text-[var(--accent-peach)]">
+                          <AppIcon name="flame" filled size={17} />
+                        </span>
                       </div>
-                      <div>
+                      <div className="space-y-1.5">
                         <p className="font-lcd text-[26px] font-bold leading-none text-[var(--text-primary)]">
-                          {me.currentStreak}d
+                          <AnimatedNumber value={me.currentStreak} />d
                         </p>
-                        <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-3)]">
+                          <div
+                            className="h-full rounded-full bg-[var(--accent-peach)] transition-[width] duration-300 ease-[var(--ease-out)]"
+                            style={{ width: `${meRecordPct}%` }}
+                          />
+                        </div>
+                        <p className="text-[11px] text-[var(--text-secondary)]">
                           Recorde {me.longestStreak}d
                         </p>
                       </div>
-                    </div>
+                    </motion.div>
 
-                    <div className="opal-ambient-card flex flex-col justify-between gap-2 p-4">
-                      <div className="flex items-center justify-between gap-1">
+                    <motion.div
+                      {...bentoMotion(1)}
+                      className="opal-ambient-card flex flex-col justify-between gap-2.5 p-4"
+                    >
+                      <div className="flex items-center justify-between gap-2">
                         <span className="text-[11px] font-semibold uppercase tracking-[0.04em] text-[var(--text-secondary)]">
                           Streak do Par
                         </span>
-                        <AppIcon
-                          name="heart"
-                          filled
-                          size={15}
-                          className="text-[var(--accent-violet)]"
-                        />
+                        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--accent-violet-soft)] text-[var(--accent-violet)]">
+                          <AppIcon name="heart" filled size={17} />
+                        </span>
                       </div>
                       <div>
                         <p className="font-lcd text-[26px] font-bold leading-none text-[var(--text-primary)]">
-                          {partner ? `${partner.currentStreak}d` : "Pendente"}
+                          {partner ? (
+                            <>
+                              <AnimatedNumber value={partner.currentStreak} />d
+                            </>
+                          ) : (
+                            "Pendente"
+                          )}
                         </p>
-                        <p className="mt-1 truncate text-[11px] text-[var(--text-secondary)]">
+                        <p className="mt-1.5 truncate text-[11px] text-[var(--text-secondary)]">
                           {partner
                             ? `${partner.displayName} · Rec. ${partner.longestStreak}d`
                             : "Conecte no Perfil"}
                         </p>
                       </div>
-                    </div>
+                    </motion.div>
 
-                    <div className="opal-ambient-card flex flex-col justify-between gap-2 p-4">
-                      <div className="flex items-center justify-between gap-1">
+                    <motion.div
+                      {...bentoMotion(2)}
+                      className="opal-ambient-card flex flex-col justify-between gap-2.5 p-4"
+                    >
+                      <div className="flex items-center justify-between gap-2">
                         <span className="text-[11px] font-semibold uppercase tracking-[0.04em] text-[var(--text-secondary)]">
                           Escudos Freeze
                         </span>
-                        <AppIcon
-                          name="snowflake"
-                          filled
-                          size={15}
-                          className="text-[var(--accent-violet)]"
-                        />
+                        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--accent-violet-soft)] text-[var(--accent-violet)]">
+                          <AppIcon name="snowflake" filled size={17} />
+                        </span>
                       </div>
                       <div>
                         <p className="font-lcd text-[26px] font-bold leading-none text-[var(--text-primary)]">
-                          {me.freezeTokens} ativos
+                          <AnimatedNumber value={me.freezeTokens} />{" "}
+                          <span className="text-[14px] font-semibold text-[var(--text-secondary)]">
+                            {me.freezeTokens === 1 ? "ativo" : "ativos"}
+                          </span>
                         </p>
-                        <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
+                        <p className="mt-1.5 text-[11px] text-[var(--text-secondary)]">
                           Proteção automática
                         </p>
                       </div>
-                    </div>
+                    </motion.div>
 
-                    <div className="opal-ambient-card flex flex-col justify-between gap-2 p-4">
-                      <div className="flex items-center justify-between gap-1">
+                    <motion.div
+                      {...bentoMotion(3)}
+                      className="opal-ambient-card flex flex-col justify-between gap-2.5 p-4"
+                    >
+                      <div className="flex items-center justify-between gap-2">
                         <span className="text-[11px] font-semibold uppercase tracking-[0.04em] text-[var(--text-secondary)]">
                           Meta Hoje
                         </span>
-                        <AppIcon
-                          name="utensils"
-                          size={15}
-                          className="text-[var(--accent-mint-text)]"
-                        />
+                        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--accent-mint-soft)] text-[var(--accent-mint-text)]">
+                          <AppIcon
+                            name={
+                              hasScheduledWorkoutToday ? "dumbbell" : "utensils"
+                            }
+                            size={17}
+                          />
+                        </span>
                       </div>
-                      <div>
-                        <p className="font-lcd text-[16px] font-bold leading-snug text-[var(--text-primary)]">
-                          {loggedSlotsCount}/{totalSlots} refeições
+                      <div className="space-y-1.5">
+                        <p className="font-lcd text-[20px] font-bold leading-none text-[var(--text-primary)]">
+                          <AnimatedNumber value={loggedSlotsCount} />/
+                          {totalSlots}{" "}
+                          <span className="text-[12px] font-semibold text-[var(--text-secondary)]">
+                            refeições
+                          </span>
                         </p>
-                        <p className="font-lcd mt-1 text-[12px] text-[var(--text-secondary)]">
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-3)]">
+                          <div
+                            className="h-full rounded-full transition-[width] duration-300 ease-[var(--ease-out)]"
+                            style={{
+                              width: `${mealTilePct}%`,
+                              backgroundImage: "var(--grad-progress)",
+                            }}
+                          />
+                        </div>
+                        <p className="font-lcd truncate text-[11px] text-[var(--text-secondary)]">
                           {waterMl}ml água
                         </p>
                       </div>
-                    </div>
+                    </motion.div>
                   </div>
 
                   {/* Missão Diária Card */}
-                  <div className="opal-ambient-card space-y-3 p-4">
+                  <motion.div
+                    {...bentoMotion(4)}
+                    className="opal-ambient-card space-y-3 p-4"
+                  >
                     <div className="flex items-center justify-between gap-2">
                       <div>
                         <h3 className="text-[15px] font-bold text-[var(--text-primary)]">
                           Missão Diária
                         </h3>
                         <p className="mt-0.5 text-[12px] text-[var(--text-secondary)]">
-                          Feche 80% das refeições e o treino do dia
+                          {hasScheduledWorkoutToday
+                            ? "Feche 80% das refeições e o treino do dia"
+                            : "Dia de descanso · feche 80% das refeições"}
                         </p>
                       </div>
                       <span className="font-lcd rounded-full bg-[var(--surface-3)] px-2.5 py-1 text-[12px] font-semibold text-[var(--text-primary)]">
@@ -850,12 +1060,22 @@ export function StreakDuelWidget({
                       aria-valuemax={100}
                       aria-label="Progresso da missão diária"
                     >
-                      <div
-                        className="h-full rounded-full transition-[width] duration-300 ease-[var(--ease-out)]"
+                      <motion.div
+                        className="h-full rounded-full"
                         style={{
-                          width: `${dailyMissionProgressPct}%`,
                           backgroundImage: "var(--grad-progress)",
+                          boxShadow:
+                            dailyMissionProgressPct > 0
+                              ? "0 0 12px color-mix(in srgb, var(--accent-mint) 45%, transparent)"
+                              : undefined,
                         }}
+                        initial={prefersReducedMotion ? false : { width: "0%" }}
+                        animate={{ width: `${dailyMissionProgressPct}%` }}
+                        transition={
+                          prefersReducedMotion
+                            ? { duration: 0 }
+                            : { type: "spring", stiffness: 200, damping: 26 }
+                        }
                       />
                     </div>
 
@@ -885,7 +1105,7 @@ export function StreakDuelWidget({
                         href="/perfil"
                         onClick={() => {
                           triggerHaptic("light");
-                          setModalOpen(false);
+                          closeModal();
                         }}
                         className="opal-bottom-lit-pill pressable-touch flex min-h-[48px] w-full items-center justify-center gap-2 rounded-full px-5 text-[14px] font-semibold"
                       >
@@ -893,7 +1113,7 @@ export function StreakDuelWidget({
                         <span>Conectar par</span>
                       </Link>
                     )}
-                  </div>
+                  </motion.div>
                 </motion.div>
               )}
             </AnimatePresence>

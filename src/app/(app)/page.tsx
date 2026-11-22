@@ -482,6 +482,8 @@ export default function HojePage() {
             todaySummary={{
               loggedSlotsCount: data.diet.loggedSlotsCount,
               totalSlots,
+              requiredSlots: data.diet.requiredSlotsForCompletion,
+              hasScheduledWorkoutToday: data.workout.hasScheduledWorkoutToday,
               workoutDone:
                 Boolean(finishedToday) || data.completion.workoutCompleted,
               workoutLabel:
