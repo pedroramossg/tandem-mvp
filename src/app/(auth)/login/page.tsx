@@ -1,13 +1,21 @@
 "use client";
 
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
 import { ApolloMascot } from "@/components/apollo/ApolloMascot";
 import { AppIcon } from "@/components/ui/AppIcon";
 import { GroupedSection } from "@/components/ui/GroupedSection";
+import {
+  showApolloError,
+  showApolloSuccess,
+  showApolloThinking,
+} from "@/lib/feedback-hud";
 import { triggerHaptic } from "@/lib/haptics";
 
 type AuthMode = "login" | "register";
+
+const SPLASH_DURATION_MS = 1050;
 
 function mapAuthError(rawError: string | undefined, mode: AuthMode): string {
   if (!rawError) {
@@ -43,6 +51,8 @@ function mapAuthError(rawError: string | undefined, mode: AuthMode): string {
 
 export default function LoginPage() {
   const router = useRouter();
+  const prefersReducedMotion = Boolean(useReducedMotion());
+  const [showSplash, setShowSplash] = useState(true);
   const [mode, setMode] = useState<AuthMode>("login");
   const [email, setEmail] = useState("");
   const [displayName, setDisplayName] = useState("");
@@ -51,6 +61,7 @@ export default function LoginPage() {
   const [timezone, setTimezone] = useState("America/Sao_Paulo");
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [succeeded, setSucceeded] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   useEffect(() => {
@@ -63,6 +74,27 @@ export default function LoginPage() {
       setTimezone("America/Sao_Paulo");
     }
   }, []);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (prefersReducedMotion || params.get("nosplash") === "1") {
+      setShowSplash(false);
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      setShowSplash(false);
+    }, SPLASH_DURATION_MS);
+
+    return () => window.clearTimeout(timer);
+  }, [prefersReducedMotion]);
+
+  const isSplashVisible = showSplash && !prefersReducedMotion;
+
+  const dismissSplash = () => {
+    triggerHaptic("light");
+    setShowSplash(false);
+  };
 
   const switchMode = (nextMode: AuthMode) => {
     triggerHaptic("light");
@@ -77,13 +109,20 @@ export default function LoginPage() {
     setErrorMessage(null);
 
     if (mode === "register" && password.length < 8) {
+      const msg = "A senha precisa ter pelo menos 8 caracteres.";
       triggerHaptic("error");
-      setErrorMessage("A senha precisa ter pelo menos 8 caracteres.");
+      setErrorMessage(msg);
+      showApolloError(msg);
       return;
     }
 
     setSubmitting(true);
     triggerHaptic("light");
+    showApolloThinking(
+      mode === "login"
+        ? "Validando sua sessão..."
+        : "Criando sua conta privada..."
+    );
 
     try {
       const endpoint =
@@ -113,13 +152,21 @@ export default function LoginPage() {
       };
 
       if (!response.ok) {
+        const mapped = mapAuthError(body.error, mode);
         triggerHaptic("error");
-        setErrorMessage(mapAuthError(body.error, mode));
+        setErrorMessage(mapped);
+        showApolloError(mapped);
         setSubmitting(false);
         return;
       }
 
+      setSucceeded(true);
       triggerHaptic("confirm");
+      showApolloSuccess(
+        mode === "login" ? "Bem-vindo de volta!" : "Conta criada!",
+        "laugh_wave"
+      );
+
       if (body.user?.onboardingCompleted) {
         router.push("/");
       } else {
@@ -127,230 +174,406 @@ export default function LoginPage() {
       }
       router.refresh();
     } catch {
+      const msg =
+        "Falha de conexão. Verifique sua internet e tente novamente.";
       triggerHaptic("error");
-      setErrorMessage("Falha de conexão. Verifique sua internet e tente novamente.");
+      setErrorMessage(msg);
+      showApolloError(msg);
       setSubmitting(false);
     }
   };
 
+  const apolloState =
+    submitting || succeeded || mode === "register" ? "laugh_wave" : "blink";
+
+  const fieldTransition = prefersReducedMotion
+    ? { duration: 0 }
+    : { duration: 0.24, ease: [0.22, 1, 0.36, 1] as const };
+
   return (
-    <div className="flex flex-1 flex-col justify-between py-4">
-      <div className="flex flex-col items-center text-center">
-        <ApolloMascot
-          state={mode === "register" ? "laugh_wave" : "waving"}
-          size={128}
-          priority
-        />
-
-        <span className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-2)] px-3 py-1 text-xs font-medium text-[var(--text-secondary)]">
-          <AppIcon name="lock" size={13} />
-          <span>Modo Casal Privado</span>
-        </span>
-
-        <h1 className="mt-4 text-[30px] font-bold leading-tight tracking-[-0.04em] text-[var(--text-primary)]">
-          {mode === "login" ? "Entrar no Tandem" : "Criar conta do casal"}
-        </h1>
-        <p className="mt-1.5 max-w-[300px] text-[14px] leading-snug text-[var(--text-secondary)]">
-          {mode === "login"
-            ? "Dieta, treino de força e duelo 1v1 de consistência."
-            : "Acesso exclusivo para vocês dois com chave secreta."}
-        </p>
-      </div>
-
-      <div className="mt-6 flex-1">
-        <div
-          role="tablist"
-          aria-label="Alternar entre entrar ou criar conta"
-          className="mb-5 grid grid-cols-2 gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-3)] p-1"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === "login"}
-            onClick={() => switchMode("login")}
-            className={`pressable-touch min-h-[44px] cursor-pointer rounded-full px-4 text-[14px] font-semibold transition-colors duration-150 ${
-              mode === "login"
-                ? "bg-[var(--surface-2)] text-[var(--text-primary)] shadow-sm"
-                : "text-[var(--text-secondary)]"
-            }`}
+    <>
+      <AnimatePresence>
+        {isSplashVisible && (
+          <motion.div
+            key="tandem-splash"
+            role="button"
+            tabIndex={0}
+            aria-label="Pular tela de abertura"
+            onClick={dismissSplash}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                dismissSplash();
+              }
+            }}
+            initial={{ opacity: 1, scale: 1, filter: "blur(0px)" }}
+            exit={{ opacity: 0, scale: 1.04, filter: "blur(10px)" }}
+            transition={{ duration: 0.34, ease: [0.22, 1, 0.36, 1] }}
+            className="fixed inset-0 z-50 flex cursor-pointer flex-col items-center justify-center bg-[var(--bg-canvas)] px-6 select-none"
           >
-            Entrar
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === "register"}
-            onClick={() => switchMode("register")}
-            className={`pressable-touch min-h-[44px] cursor-pointer rounded-full px-4 text-[14px] font-semibold transition-colors duration-150 ${
-              mode === "register"
-                ? "bg-[var(--surface-2)] text-[var(--text-primary)] shadow-sm"
-                : "text-[var(--text-secondary)]"
-            }`}
-          >
-            Criar conta
-          </button>
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0"
+              style={{ backgroundImage: "var(--halo-ambient)" }}
+            />
+
+            <motion.div
+              initial={{ opacity: 0, scale: 0.9, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              transition={{ duration: 0.42, ease: [0.22, 1, 0.36, 1] }}
+              className="relative z-10 flex flex-col items-center text-center"
+            >
+              <div className="liquid-glass-lens relative flex h-44 w-44 items-center justify-center rounded-full">
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-2 rounded-full opacity-35"
+                  style={{ background: "var(--grad-01)" }}
+                />
+                <ApolloMascot
+                  state="laugh_wave"
+                  size={136}
+                  priority
+                  moodGlow="mint"
+                />
+              </div>
+
+              <span className="mt-6 text-[34px] font-bold leading-none tracking-[-0.04em] text-[var(--text-primary)]">
+                Tandem
+              </span>
+              <span className="mt-2 text-[13px] font-medium text-[var(--text-secondary)]">
+                Dieta, treino e consistência a dois
+              </span>
+
+              <div className="mt-7 h-1.5 w-36 overflow-hidden rounded-full bg-[var(--surface-3)]">
+                <motion.div
+                  initial={{ width: "0%" }}
+                  animate={{ width: "100%" }}
+                  transition={{ duration: 0.95, ease: [0.22, 1, 0.36, 1] }}
+                  className="h-full rounded-full"
+                  style={{ background: "var(--grad-progress)" }}
+                />
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <motion.div
+        initial={
+          prefersReducedMotion
+            ? false
+            : { opacity: 0, scale: 0.97, filter: "blur(6px)" }
+        }
+        animate={
+          isSplashVisible && !prefersReducedMotion
+            ? { opacity: 0, scale: 0.97, filter: "blur(6px)" }
+            : { opacity: 1, scale: 1, filter: "blur(0px)" }
+        }
+        transition={
+          prefersReducedMotion
+            ? { duration: 0 }
+            : { duration: 0.38, ease: [0.22, 1, 0.36, 1] }
+        }
+        className="flex flex-1 flex-col justify-between py-4"
+      >
+        <div className="flex flex-col items-center text-center">
+          <ApolloMascot
+            state={apolloState}
+            size={128}
+            priority
+            moodGlow="mint"
+          />
+
+          <span className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-2)] px-3 py-1 text-xs font-medium text-[var(--text-secondary)]">
+            <AppIcon name="lock" size={13} />
+            <span>Modo Casal Privado</span>
+          </span>
+
+          <h1 className="mt-4 text-[30px] font-bold leading-tight tracking-[-0.04em] text-[var(--text-primary)]">
+            {mode === "login" ? "Entrar no Tandem" : "Criar conta do casal"}
+          </h1>
+          <p className="mt-1.5 max-w-[300px] text-[14px] leading-snug text-[var(--text-secondary)]">
+            {mode === "login"
+              ? "Dieta, treino de força e duelo 1v1 de consistência."
+              : "Acesso exclusivo para vocês dois com chave secreta."}
+          </p>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <GroupedSection>
-            {mode === "register" && (
-              <label className="flex min-h-[54px] items-center gap-3 px-4 py-2">
+        <div className="mt-6 flex-1">
+          <div
+            role="tablist"
+            aria-label="Alternar entre entrar ou criar conta"
+            className="mb-5 grid grid-cols-2 gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-3)] p-1"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "login"}
+              onClick={() => switchMode("login")}
+              className={`pressable-touch relative min-h-[44px] cursor-pointer rounded-full px-4 text-[14px] font-semibold transition-colors duration-150 ${
+                mode === "login"
+                  ? "text-[var(--text-primary)]"
+                  : "text-[var(--text-secondary)]"
+              }`}
+            >
+              {mode === "login" && (
+                <motion.span
+                  layoutId="login-auth-tab"
+                  aria-hidden="true"
+                  transition={
+                    prefersReducedMotion
+                      ? { duration: 0 }
+                      : { type: "spring", stiffness: 420, damping: 32 }
+                  }
+                  className="absolute inset-0 rounded-full bg-[var(--surface-2)] shadow-sm"
+                />
+              )}
+              <span className="relative z-10">Entrar</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "register"}
+              onClick={() => switchMode("register")}
+              className={`pressable-touch relative min-h-[44px] cursor-pointer rounded-full px-4 text-[14px] font-semibold transition-colors duration-150 ${
+                mode === "register"
+                  ? "text-[var(--text-primary)]"
+                  : "text-[var(--text-secondary)]"
+              }`}
+            >
+              {mode === "register" && (
+                <motion.span
+                  layoutId="login-auth-tab"
+                  aria-hidden="true"
+                  transition={
+                    prefersReducedMotion
+                      ? { duration: 0 }
+                      : { type: "spring", stiffness: 420, damping: 32 }
+                  }
+                  className="absolute inset-0 rounded-full bg-[var(--surface-2)] shadow-sm"
+                />
+              )}
+              <span className="relative z-10">Criar conta</span>
+            </button>
+          </div>
+
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <GroupedSection>
+              <AnimatePresence initial={false}>
+                {mode === "register" && (
+                  <motion.label
+                    key="register-name"
+                    initial={
+                      prefersReducedMotion ? false : { opacity: 0, height: 0 }
+                    }
+                    animate={{ opacity: 1, height: "auto" }}
+                    exit={
+                      prefersReducedMotion
+                        ? undefined
+                        : { opacity: 0, height: 0 }
+                    }
+                    transition={fieldTransition}
+                    className="grouped-input-row flex min-h-[54px] items-center gap-3 overflow-hidden px-4 py-2"
+                  >
+                    <AppIcon
+                      name="user"
+                      size={18}
+                      className="text-[var(--text-secondary)]"
+                    />
+                    <div className="flex-1">
+                      <span className="block text-[11px] font-medium uppercase tracking-[0.04em] text-[var(--text-muted)]">
+                        Nome
+                      </span>
+                      <input
+                        type="text"
+                        name="displayName"
+                        required
+                        maxLength={60}
+                        autoComplete="name"
+                        placeholder="Como você quer aparecer"
+                        value={displayName}
+                        onChange={(e) => setDisplayName(e.target.value)}
+                        className="w-full bg-transparent text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus-visible:outline-none"
+                      />
+                    </div>
+                  </motion.label>
+                )}
+              </AnimatePresence>
+
+              <label className="grouped-input-row flex min-h-[54px] items-center gap-3 px-4 py-2">
                 <AppIcon
-                  name="user"
+                  name="send"
                   size={18}
                   className="text-[var(--text-secondary)]"
                 />
                 <div className="flex-1">
                   <span className="block text-[11px] font-medium uppercase tracking-[0.04em] text-[var(--text-muted)]">
-                    Nome
+                    E-mail
                   </span>
                   <input
-                    type="text"
-                    name="displayName"
+                    type="email"
+                    name="email"
                     required
-                    maxLength={60}
-                    autoComplete="name"
-                    placeholder="Como você quer aparecer"
-                    value={displayName}
-                    onChange={(e) => setDisplayName(e.target.value)}
-                    className="w-full bg-transparent text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                    maxLength={254}
+                    autoComplete="email"
+                    inputMode="email"
+                    placeholder="voce@exemplo.com"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    className="w-full bg-transparent text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus-visible:outline-none"
                   />
                 </div>
               </label>
-            )}
 
-            <label className="flex min-h-[54px] items-center gap-3 px-4 py-2">
-              <AppIcon
-                name="send"
-                size={18}
-                className="text-[var(--text-secondary)]"
-              />
-              <div className="flex-1">
-                <span className="block text-[11px] font-medium uppercase tracking-[0.04em] text-[var(--text-muted)]">
-                  E-mail
-                </span>
-                <input
-                  type="email"
-                  name="email"
-                  required
-                  maxLength={254}
-                  autoComplete="email"
-                  inputMode="email"
-                  placeholder="voce@exemplo.com"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  className="w-full bg-transparent text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
-                />
-              </div>
-            </label>
-
-            <div className="flex min-h-[54px] items-center gap-3 px-4 py-2">
-              <AppIcon
-                name="lock"
-                size={18}
-                className="text-[var(--text-secondary)]"
-              />
-              <label className="flex-1">
-                <span className="block text-[11px] font-medium uppercase tracking-[0.04em] text-[var(--text-muted)]">
-                  Senha
-                </span>
-                <input
-                  type={showPassword ? "text" : "password"}
-                  name="password"
-                  required
-                  minLength={mode === "register" ? 8 : 1}
-                  maxLength={128}
-                  autoComplete={
-                    mode === "login" ? "current-password" : "new-password"
-                  }
-                  placeholder={
-                    mode === "register" ? "Mínimo de 8 caracteres" : "Sua senha"
-                  }
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  className="w-full bg-transparent text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
-                />
-              </label>
-              <button
-                type="button"
-                aria-label={showPassword ? "Ocultar senha" : "Mostrar senha"}
-                onClick={() => {
-                  triggerHaptic("light");
-                  setShowPassword((prev) => !prev);
-                }}
-                className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] hover:bg-[var(--surface-3)]"
-              >
-                <AppIcon name={showPassword ? "eyeOff" : "eye"} size={18} />
-              </button>
-            </div>
-
-            {mode === "register" && (
-              <label className="flex min-h-[54px] items-center gap-3 px-4 py-2">
+              <div className="grouped-input-row flex min-h-[54px] items-center gap-3 px-4 py-2">
                 <AppIcon
-                  name="bolt"
+                  name="lock"
                   size={18}
-                  className="text-[var(--accent-mint-text)]"
+                  className="text-[var(--text-secondary)]"
                 />
-                <div className="flex-1">
+                <label className="flex-1">
                   <span className="block text-[11px] font-medium uppercase tracking-[0.04em] text-[var(--text-muted)]">
-                    Chave secreta do casal
+                    Senha
                   </span>
                   <input
-                    type="password"
-                    name="inviteSecret"
+                    type={showPassword ? "text" : "password"}
+                    name="password"
                     required
-                    maxLength={256}
-                    autoComplete="off"
-                    placeholder="Segredo compartilhado de acesso"
-                    value={inviteSecret}
-                    onChange={(e) => setInviteSecret(e.target.value)}
-                    className="w-full bg-transparent text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                    minLength={mode === "register" ? 8 : 1}
+                    maxLength={128}
+                    autoComplete={
+                      mode === "login" ? "current-password" : "new-password"
+                    }
+                    placeholder={
+                      mode === "register"
+                        ? "Mínimo de 8 caracteres"
+                        : "Sua senha"
+                    }
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    className="w-full bg-transparent text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus-visible:outline-none"
                   />
-                </div>
-              </label>
-            )}
-          </GroupedSection>
+                </label>
+                <button
+                  type="button"
+                  aria-label={showPassword ? "Ocultar senha" : "Mostrar senha"}
+                  onClick={() => {
+                    triggerHaptic("light");
+                    setShowPassword((prev) => !prev);
+                  }}
+                  className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] hover:bg-[var(--surface-3)]"
+                >
+                  <AppIcon name={showPassword ? "eyeOff" : "eye"} size={18} />
+                </button>
+              </div>
 
-          {mode === "register" && (
-            <div className="flex items-center justify-between px-2 text-xs text-[var(--text-secondary)]">
-              <span>Fuso horário detectado</span>
-              <span className="font-lcd rounded-full border border-[var(--border-hairline)] bg-[var(--surface-2)] px-2.5 py-1 text-[11px]">
-                {timezone}
-              </span>
-            </div>
-          )}
+              <AnimatePresence initial={false}>
+                {mode === "register" && (
+                  <motion.label
+                    key="register-secret"
+                    initial={
+                      prefersReducedMotion ? false : { opacity: 0, height: 0 }
+                    }
+                    animate={{ opacity: 1, height: "auto" }}
+                    exit={
+                      prefersReducedMotion
+                        ? undefined
+                        : { opacity: 0, height: 0 }
+                    }
+                    transition={fieldTransition}
+                    className="grouped-input-row flex min-h-[54px] items-center gap-3 overflow-hidden px-4 py-2"
+                  >
+                    <AppIcon
+                      name="bolt"
+                      size={18}
+                      className="text-[var(--accent-mint-text)]"
+                    />
+                    <div className="flex-1">
+                      <span className="block text-[11px] font-medium uppercase tracking-[0.04em] text-[var(--text-muted)]">
+                        Chave secreta do casal
+                      </span>
+                      <input
+                        type="password"
+                        name="inviteSecret"
+                        required
+                        maxLength={256}
+                        autoComplete="off"
+                        placeholder="Segredo compartilhado de acesso"
+                        value={inviteSecret}
+                        onChange={(e) => setInviteSecret(e.target.value)}
+                        className="w-full bg-transparent text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus-visible:outline-none"
+                      />
+                    </div>
+                  </motion.label>
+                )}
+              </AnimatePresence>
+            </GroupedSection>
 
-          {errorMessage && (
-            <div
-              role="alert"
-              className="rounded-2xl border border-[var(--status-danger-border)] bg-[var(--status-danger-soft)] px-4 py-3 text-[13px] font-medium text-[var(--status-danger)]"
+            <AnimatePresence initial={false}>
+              {mode === "register" && (
+                <motion.div
+                  key="register-timezone"
+                  initial={
+                    prefersReducedMotion ? false : { opacity: 0, height: 0 }
+                  }
+                  animate={{ opacity: 1, height: "auto" }}
+                  exit={
+                    prefersReducedMotion
+                      ? undefined
+                      : { opacity: 0, height: 0 }
+                  }
+                  transition={fieldTransition}
+                  className="flex items-center justify-between overflow-hidden px-2 text-xs text-[var(--text-secondary)]"
+                >
+                  <span>Fuso horário detectado</span>
+                  <span className="font-lcd rounded-full border border-[var(--border-hairline)] bg-[var(--surface-2)] px-2.5 py-1 text-[11px]">
+                    {timezone}
+                  </span>
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            <AnimatePresence>
+              {errorMessage && (
+                <motion.div
+                  key={errorMessage}
+                  role="alert"
+                  initial={
+                    prefersReducedMotion ? false : { opacity: 0, y: -4 }
+                  }
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={prefersReducedMotion ? undefined : { opacity: 0, y: -4 }}
+                  transition={fieldTransition}
+                  className="t-shake rounded-2xl border border-[var(--status-danger-border)] bg-[var(--status-danger-soft)] px-4 py-3 text-[13px] font-medium text-[var(--status-danger)]"
+                >
+                  {errorMessage}
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            <button
+              type="submit"
+              disabled={submitting}
+              className="opal-bottom-lit-pill pressable-touch flex h-[56px] w-full cursor-pointer items-center justify-center gap-2 rounded-full px-6 text-[16px] font-semibold transition-opacity disabled:cursor-not-allowed disabled:opacity-60"
             >
-              {errorMessage}
-            </div>
-          )}
+              <span>
+                {submitting
+                  ? mode === "login"
+                    ? "Entrando..."
+                    : "Criando conta..."
+                  : mode === "login"
+                    ? "Entrar"
+                    : "Criar conta privada"}
+              </span>
+              {!submitting && <AppIcon name="chevronRight" size={18} />}
+            </button>
+          </form>
+        </div>
 
-          <button
-            type="submit"
-            disabled={submitting}
-            className="opal-bottom-lit-pill pressable-touch flex h-[56px] w-full cursor-pointer items-center justify-center gap-2 rounded-full px-6 text-[16px] font-semibold transition-opacity disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            <span>
-              {submitting
-                ? mode === "login"
-                  ? "Entrando..."
-                  : "Criando conta..."
-                : mode === "login"
-                  ? "Entrar"
-                  : "Criar conta privada"}
-            </span>
-            {!submitting && <AppIcon name="chevronRight" size={18} />}
-          </button>
-        </form>
-      </div>
-
-      <p className="mt-6 text-center text-xs text-[var(--text-muted)]">
-        Sessão protegida com cookies criptografados. Apenas 2 contas permitidas.
-      </p>
-    </div>
+        <p className="mt-6 text-center text-xs text-[var(--text-muted)]">
+          Sessão protegida com cookies criptografados. Apenas 2 contas permitidas.
+        </p>
+      </motion.div>
+    </>
   );
 }
