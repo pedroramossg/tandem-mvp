@@ -10,7 +10,10 @@ export interface UploadedMediaResult {
 /**
  * Validates image size client-side and uploads to `/api/uploads`, returning the authenticated `/api/uploads/<id>` path.
  */
-export async function uploadCouplePhoto(file: File): Promise<UploadedMediaResult> {
+async function uploadScopedPhoto(
+  file: File,
+  scope: "couple" | "avatar"
+): Promise<UploadedMediaResult> {
   if (file.size === 0) {
     throw new Error("A imagem selecionada está vazia.");
   }
@@ -19,6 +22,7 @@ export async function uploadCouplePhoto(file: File): Promise<UploadedMediaResult
   }
 
   const formData = new FormData();
+  formData.append("scope", scope);
   formData.append("file", file);
 
   const res = await fetch("/api/uploads", {
@@ -43,5 +47,19 @@ export async function uploadCouplePhoto(file: File): Promise<UploadedMediaResult
     contentType: body.contentType ?? "image/webp",
     size: body.size ?? file.size,
   };
+}
+
+/**
+ * Validates image size client-side and uploads to `/api/uploads`, returning the authenticated `/api/uploads/<id>` path.
+ */
+export async function uploadCouplePhoto(file: File): Promise<UploadedMediaResult> {
+  return uploadScopedPhoto(file, "couple");
+}
+
+/**
+ * Uploads an authenticated profile avatar photo (works before or after couple pairing).
+ */
+export async function uploadAvatarPhoto(file: File): Promise<UploadedMediaResult> {
+  return uploadScopedPhoto(file, "avatar");
 }
 

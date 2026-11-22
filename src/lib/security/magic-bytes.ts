@@ -13,9 +13,18 @@ export const UUID_PATTERN =
 export const UPLOAD_ID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.webp$/i;
 
+export const AVATAR_UPLOAD_ID_PATTERN =
+  /^avatar_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.webp$/i;
+
 export interface ParsedUploadId {
   id: string;
   coupleId: string;
+  fileUuid: string;
+}
+
+export interface ParsedAvatarUploadId {
+  id: string;
+  userId: string;
   fileUuid: string;
 }
 
@@ -153,4 +162,52 @@ export function canAccessUpload(
     return false;
   }
   return timingSafeEqualSecret(left, right);
+}
+
+/**
+ * Strictly parses an avatar upload proxy filename (`avatar_<userUuid>_<fileUuid>.webp`).
+ */
+export function parseAvatarUploadId(rawId: string): ParsedAvatarUploadId | null {
+  if (typeof rawId !== "string" || !AVATAR_UPLOAD_ID_PATTERN.test(rawId)) {
+    return null;
+  }
+  const normalized = rawId.toLowerCase();
+  const base = normalized.slice("avatar_".length, -".webp".length);
+  const underscoreIdx = base.indexOf("_");
+  if (underscoreIdx <= 0) {
+    return null;
+  }
+  const userId = base.slice(0, underscoreIdx);
+  const fileUuid = base.slice(underscoreIdx + 1);
+  if (!UUID_PATTERN.test(userId) || !UUID_PATTERN.test(fileUuid)) {
+    return null;
+  }
+  return {
+    id: normalized,
+    userId,
+    fileUuid,
+  };
+}
+
+/**
+ * Checks whether a `/api/uploads/<id>` URL belongs to `userId` in constant time.
+ */
+export function isOwnedAvatarUrl(url: string, userId: string): boolean {
+  if (typeof url !== "string" || typeof userId !== "string") {
+    return false;
+  }
+  const trimmed = url.trim();
+  if (!trimmed.startsWith("/api/uploads/")) {
+    return false;
+  }
+  const rawId = trimmed.slice("/api/uploads/".length);
+  const parsed = parseAvatarUploadId(rawId);
+  if (!parsed) {
+    return false;
+  }
+  const normalizedUserId = userId.trim().toLowerCase();
+  if (!UUID_PATTERN.test(normalizedUserId)) {
+    return false;
+  }
+  return timingSafeEqualSecret(parsed.userId, normalizedUserId);
 }

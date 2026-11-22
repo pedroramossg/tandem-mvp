@@ -30,6 +30,8 @@ import {
   MAX_UPLOAD_BYTES,
   canAccessUpload,
   detectSafeImageType,
+  isOwnedAvatarUrl,
+  parseAvatarUploadId,
   parseUploadId,
 } from "../src/lib/security/magic-bytes";
 import {
@@ -617,5 +619,100 @@ describe("Upload Magic Bytes, Storage & Private Couple Proxy", () => {
     expect(rotatedGet.cookies.get(ACCESS_COOKIE_NAME)?.value).toBeTruthy();
     expect(rotatedGet.cookies.get(REFRESH_COOKIE_NAME)?.value).toBeTruthy();
     expect(rotatedGet.cookies.get(REFRESH_COOKIE_NAME)?.value).not.toBe(refreshToken);
+  });
+
+  it("allows unpaired avatar upload, 512x512 WebP encoding, owner/partner fetch (200), and blocks non-partner IDOR (403)", async () => {
+    const unpairedTokenA = signAccessToken(
+      { userId: USER_A_ID, coupleId: null, sessionId: SESSION_A_ID },
+      TEST_SESSION_SECRET
+    );
+    const tokenB = signAccessToken(
+      { userId: USER_B_ID, coupleId: COUPLE_A_ID, sessionId: SESSION_B_ID },
+      TEST_SESSION_SECRET
+    );
+    const strangerId = "99999999-9999-4999-8999-999999999999";
+    const strangerSessionId = "88888888-8888-4888-8888-888888888888";
+    const tokenStranger = signAccessToken(
+      { userId: strangerId, coupleId: COUPLE_B_ID, sessionId: strangerSessionId },
+      TEST_SESSION_SECRET
+    );
+
+    // 1. Unpaired user uploads avatar with ?scope=avatar -> 201 (512x512 WebP)
+    mockActiveSession({ userId: USER_A_ID, coupleId: null, sessionId: SESSION_A_ID });
+    const pngBuf = await createSampleImage("png", { width: 1024, height: 640 });
+    const avatarFd = new FormData();
+    avatarFd.append(
+      "file",
+      new Blob([new Uint8Array(pngBuf)], { type: "image/png" }),
+      "avatar.png"
+    );
+
+    const uploadRes = await uploadPost(
+      new NextRequest("http://localhost:3000/api/uploads?scope=avatar", {
+        method: "POST",
+        headers: {
+          origin: "http://localhost:3000",
+          cookie: `${ACCESS_COOKIE_NAME}=${unpairedTokenA}`,
+        },
+        body: avatarFd,
+      })
+    );
+    expect(uploadRes.status).toBe(201);
+    const uploadJson = await uploadRes.json();
+    expect(uploadJson.id).toMatch(
+      new RegExp(`^avatar_${USER_A_ID}_[0-9a-f-]{36}\\.webp$`)
+    );
+    expect(uploadJson.url).toBe(`/api/uploads/${uploadJson.id}`);
+    expect(parseAvatarUploadId(uploadJson.id)).toMatchObject({
+      id: uploadJson.id,
+      userId: USER_A_ID,
+    });
+    expect(isOwnedAvatarUrl(uploadJson.url, USER_A_ID)).toBe(true);
+    expect(isOwnedAvatarUrl(uploadJson.url, USER_B_ID)).toBe(false);
+
+    const diskMeta = await sharp(path.join(tempDir, uploadJson.id)).metadata();
+    expect(diskMeta.format).toBe("webp");
+    expect(diskMeta.width).toBe(512);
+    expect(diskMeta.height).toBe(512);
+
+    // 1b. Unpaired owner fetches their own avatar -> 200
+    mockActiveSession({ userId: USER_A_ID, coupleId: null, sessionId: SESSION_A_ID });
+    const ownerGet = await uploadGet(
+      new NextRequest(`http://localhost:3000/api/uploads/${uploadJson.id}`, {
+        headers: { cookie: `${ACCESS_COOKIE_NAME}=${unpairedTokenA}` },
+      }),
+      { params: Promise.resolve({ id: uploadJson.id }) }
+    );
+    expect(ownerGet.status).toBe(200);
+    expect(ownerGet.headers.get("content-type")).toBe("image/webp");
+    expect(ownerGet.headers.get("cache-control")).toBe("private, no-store");
+
+    // 2. Paired partner fetches partner's avatar -> 200
+    mockActiveSession({ userId: USER_B_ID, coupleId: COUPLE_A_ID, sessionId: SESSION_B_ID });
+    mockQuery.mockResolvedValueOnce({ rows: [{ "?column?": 1 }] });
+    const partnerGet = await uploadGet(
+      new NextRequest(`http://localhost:3000/api/uploads/${uploadJson.id}`, {
+        headers: { cookie: `${ACCESS_COOKIE_NAME}=${tokenB}` },
+      }),
+      { params: Promise.resolve({ id: uploadJson.id }) }
+    );
+    expect(partnerGet.status).toBe(200);
+    expect(partnerGet.headers.get("content-type")).toBe("image/webp");
+
+    // 3. Non-partner user tries to fetch someone else's avatar -> 403
+    mockActiveSession({
+      userId: strangerId,
+      coupleId: COUPLE_B_ID,
+      sessionId: strangerSessionId,
+    });
+    mockQuery.mockResolvedValueOnce({ rows: [] });
+    const strangerGet = await uploadGet(
+      new NextRequest(`http://localhost:3000/api/uploads/${uploadJson.id}`, {
+        headers: { cookie: `${ACCESS_COOKIE_NAME}=${tokenStranger}` },
+      }),
+      { params: Promise.resolve({ id: uploadJson.id }) }
+    );
+    expect(strangerGet.status).toBe(403);
+    expect(strangerGet.headers.get("cache-control")).toBe("private, no-store");
   });
 });

@@ -12,7 +12,9 @@ import {
 import { csrfForbiddenResponse, verifyCsrf } from "@/lib/security/csrf";
 import { redactSensitive } from "@/lib/security/logger";
 import { parseJsonBody } from "@/lib/security/schemas";
+import { isOwnedAvatarUrl, parseAvatarUploadId } from "@/lib/security/magic-bytes";
 import { clearAuthCookies } from "@/lib/security/session";
+import { safeInvalidateFeedCache } from "@/lib/social/feed-helpers";
 import {
   getLocalDateInfo,
   safeInvalidateTodayCache,
@@ -43,6 +45,7 @@ const notificationPrefsSchema = z
 const updateProfileSchema = z
   .object({
     displayName: z.string().trim().min(1).max(60).optional(),
+    avatarUrl: z.string().trim().max(240).nullable().optional(),
     timezone: z
       .string()
       .trim()
@@ -58,6 +61,7 @@ const updateProfileSchema = z
   .refine(
     (data) =>
       data.displayName !== undefined ||
+      data.avatarUrl !== undefined ||
       data.timezone !== undefined ||
       data.dailyWaterGoalMl !== undefined ||
       data.dailyKcalTarget !== undefined ||
@@ -220,6 +224,21 @@ export async function PATCH(req: NextRequest) {
 
   const data = parsed.data;
   const hasKcalTarget = data.dailyKcalTarget !== undefined;
+  const hasAvatarUrl = data.avatarUrl !== undefined;
+
+  let normalizedAvatarUrl: string | null = null;
+  if (typeof data.avatarUrl === "string") {
+    if (!isOwnedAvatarUrl(data.avatarUrl, auth.userId)) {
+      return applyRefreshedCookies(
+        jsonNoStore({ error: "Invalid avatar URL" }, 400),
+        auth
+      );
+    }
+    const parsedAvatar = parseAvatarUploadId(
+      data.avatarUrl.trim().slice("/api/uploads/".length)
+    );
+    normalizedAvatarUrl = parsedAvatar ? `/api/uploads/${parsedAvatar.id}` : null;
+  }
 
   try {
     const res = await query<PublicUserRow & { prev_timezone?: string | null }>(
@@ -236,7 +255,8 @@ export async function PATCH(req: NextRequest) {
           timezone = COALESCE($3, timezone),
           daily_water_goal_ml = COALESCE($4, daily_water_goal_ml),
           daily_kcal_target = CASE WHEN $5::boolean THEN $6 ELSE daily_kcal_target END,
-          notification_prefs = COALESCE($7::jsonb, notification_prefs)
+          notification_prefs = COALESCE($7::jsonb, notification_prefs),
+          avatar_url = CASE WHEN $8::boolean THEN $9 ELSE avatar_url END
         WHERE id = $1
         RETURNING
           id,
@@ -264,6 +284,8 @@ export async function PATCH(req: NextRequest) {
         hasKcalTarget,
         data.dailyKcalTarget ?? null,
         data.notificationPrefs ? JSON.stringify(data.notificationPrefs) : null,
+        hasAvatarUrl,
+        normalizedAvatarUrl,
       ]
     );
 
@@ -280,6 +302,9 @@ export async function PATCH(req: NextRequest) {
     ).localDate;
     const newLocalDate = getLocalDateInfo(updated.timezone).localDate;
     await safeInvalidateTodayCache(auth.userId, oldLocalDate, newLocalDate);
+    if (auth.coupleId && (hasAvatarUrl || data.displayName !== undefined)) {
+      await safeInvalidateFeedCache(auth.coupleId);
+    }
 
     return applyRefreshedCookies(
       jsonNoStore({ user: sanitizeUser(updated) }, 200),

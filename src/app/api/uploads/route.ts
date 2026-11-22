@@ -14,6 +14,7 @@ import {
 import { getRequestSignals } from "@/lib/security/session";
 import {
   UploadValidationError,
+  processAndStoreAvatarUpload,
   processAndStoreUpload,
 } from "@/lib/storage/adapter";
 
@@ -78,20 +79,13 @@ export async function POST(req: NextRequest) {
     return csrfForbiddenResponse();
   }
 
-  const authResult = await authenticateRequest(req, { requirePaired: true });
+  const urlScope = req.nextUrl.searchParams.get("scope")?.trim().toLowerCase();
+  const authResult = await authenticateRequest(req, { requirePaired: false });
   if (!authResult.ok) {
     return authResult.response;
   }
 
   const auth = authResult.auth;
-  const coupleId = auth.coupleId;
-  if (!coupleId) {
-    return applyRefreshedCookies(
-      jsonNoStore({ error: "Couple pairing required" }, 403),
-      auth
-    );
-  }
-
   const signals = getRequestSignals(req);
 
   let rl: Awaited<ReturnType<typeof checkRateLimit>>;
@@ -177,6 +171,18 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  const scopeEntry = formData.get("scope");
+  const formScope =
+    typeof scopeEntry === "string" ? scopeEntry.trim().toLowerCase() : "";
+  const isAvatarScope = urlScope === "avatar" || formScope === "avatar";
+
+  if (!isAvatarScope && !auth.coupleId) {
+    return applyRefreshedCookies(
+      jsonNoStore({ error: "Couple pairing required" }, 403),
+      auth
+    );
+  }
+
   const entry = formData.get("file") ?? formData.get("image");
   if (!isFileLike(entry)) {
     return applyRefreshedCookies(
@@ -209,15 +215,17 @@ export async function POST(req: NextRequest) {
 
   try {
     const fileBuf = Buffer.from(await entry.arrayBuffer());
-    const stored = await processAndStoreUpload(fileBuf, coupleId);
+    const stored = isAvatarScope
+      ? await processAndStoreAvatarUpload(fileBuf, auth.userId)
+      : await processAndStoreUpload(fileBuf, auth.coupleId!);
 
     await writeAuditLog({
       actorUserId: auth.userId,
-      action: "media.upload.created",
+      action: isAvatarScope ? "media.avatar.created" : "media.upload.created",
       target: `upload:${stored.id}`,
       ipHash: signals.ipHash,
       metadata: {
-        coupleId,
+        ...(isAvatarScope ? { scope: "avatar" } : { coupleId: auth.coupleId }),
         sourceType: stored.sourceType,
         sizeBytes: stored.size,
       },

@@ -4,6 +4,7 @@ import path from "node:path";
 import sharp from "sharp";
 import {
   MAX_UPLOAD_BYTES,
+  UUID_PATTERN,
   detectSafeImageType,
   isValidCoupleUuid,
   type SafeImageType,
@@ -12,6 +13,7 @@ import {
 const SAFE_STORAGE_KEY_RE = /^[a-z0-9][a-z0-9._-]{0,127}$/i;
 const MAX_INPUT_PIXELS = 60_000_000;
 const MAX_DIMENSION_PX = 1600;
+const AVATAR_DIMENSION_PX = 512;
 const WEBP_QUALITY = 82;
 const S3_TIMEOUT_MS = 10_000;
 
@@ -310,18 +312,14 @@ export function getStorageAdapter(): StorageAdapter {
   throw new Error(`Unsupported STORAGE_DRIVER: ${driver}`);
 }
 
-/**
- * Validates image size and Magic Bytes, strips all EXIF/XMP/IPTC metadata via `sharp`,
- * re-encodes to bounded WebP (`<=1600px`, quality 82), and persists under `<coupleId>_<uuid>.webp`.
- */
-export async function processAndStoreUpload(
+async function processAndStoreImage(
   buf: Buffer,
-  coupleId: string,
-  storage: StorageAdapter = getStorageAdapter()
-): Promise<StoredUploadResult> {
-  if (!isValidCoupleUuid(coupleId)) {
-    throw new UploadValidationError("Invalid couple scope", 400, "INVALID_COUPLE");
+  options: {
+    idPrefix: string;
+    resize: sharp.ResizeOptions;
+    storage: StorageAdapter;
   }
+): Promise<StoredUploadResult> {
   if (!Buffer.isBuffer(buf) || buf.length === 0) {
     throw new UploadValidationError("Empty image upload", 400, "EMPTY_UPLOAD");
   }
@@ -346,12 +344,7 @@ export async function processAndStoreUpload(
   try {
     webpBuffer = await sharp(buf, { limitInputPixels: MAX_INPUT_PIXELS })
       .rotate()
-      .resize({
-        width: MAX_DIMENSION_PX,
-        height: MAX_DIMENSION_PX,
-        fit: "inside",
-        withoutEnlargement: true,
-      })
+      .resize(options.resize)
       .webp({ quality: WEBP_QUALITY })
       .toBuffer();
   } catch {
@@ -362,11 +355,10 @@ export async function processAndStoreUpload(
     );
   }
 
-  const normalizedCoupleId = coupleId.toLowerCase();
   const fileUuid = crypto.randomUUID().toLowerCase();
-  const id = `${normalizedCoupleId}_${fileUuid}.webp`;
+  const id = `${options.idPrefix}_${fileUuid}.webp`;
 
-  await storage.put(id, webpBuffer, "image/webp");
+  await options.storage.put(id, webpBuffer, "image/webp");
 
   return {
     id,
@@ -375,4 +367,53 @@ export async function processAndStoreUpload(
     size: webpBuffer.length,
     sourceType: detectedType,
   };
+}
+
+/**
+ * Validates image size and Magic Bytes, strips all EXIF/XMP/IPTC metadata via `sharp`,
+ * re-encodes to bounded WebP (`<=1600px`, quality 82), and persists under `<coupleId>_<uuid>.webp`.
+ */
+export async function processAndStoreUpload(
+  buf: Buffer,
+  coupleId: string,
+  storage: StorageAdapter = getStorageAdapter()
+): Promise<StoredUploadResult> {
+  if (!isValidCoupleUuid(coupleId)) {
+    throw new UploadValidationError("Invalid couple scope", 400, "INVALID_COUPLE");
+  }
+
+  return processAndStoreImage(buf, {
+    idPrefix: coupleId.toLowerCase(),
+    resize: {
+      width: MAX_DIMENSION_PX,
+      height: MAX_DIMENSION_PX,
+      fit: "inside",
+      withoutEnlargement: true,
+    },
+    storage,
+  });
+}
+
+/**
+ * Validates image size and Magic Bytes, strips metadata via `sharp`, crops/resizes
+ * to `512x512` cover WebP (quality 82), and persists under `avatar_<userId>_<uuid>.webp`.
+ */
+export async function processAndStoreAvatarUpload(
+  buf: Buffer,
+  userId: string,
+  storage: StorageAdapter = getStorageAdapter()
+): Promise<StoredUploadResult> {
+  if (typeof userId !== "string" || !UUID_PATTERN.test(userId)) {
+    throw new UploadValidationError("Invalid user scope", 400, "INVALID_USER");
+  }
+
+  return processAndStoreImage(buf, {
+    idPrefix: `avatar_${userId.toLowerCase()}`,
+    resize: {
+      width: AVATAR_DIMENSION_PX,
+      height: AVATAR_DIMENSION_PX,
+      fit: "cover",
+    },
+    storage,
+  });
 }
