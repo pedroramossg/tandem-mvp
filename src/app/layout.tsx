@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Plus_Jakarta_Sans, Inter, JetBrains_Mono } from "next/font/google";
+import { ApolloFeedbackHud } from "@/components/apollo/ApolloFeedbackHud";
 import { ServiceWorkerRegister } from "@/components/pwa/ServiceWorkerRegister";
 import "./globals.css";
 
@@ -55,6 +56,7 @@ export default function RootLayout({
     >
       <body className="min-h-dvh antialiased">
         <ServiceWorkerRegister />
+        <ApolloFeedbackHud />
         {children}
       </body>
     </html>

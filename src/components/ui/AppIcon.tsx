@@ -1,3 +1,6 @@
+"use client";
+
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import type { SVGProps } from "react";
 
 export type AppIconName =
@@ -75,25 +78,87 @@ export function AppIcon({
   );
 }
 
+export interface IconSwapProps extends AppIconProps {
+  /** Override transition key when swapping between states. */
+  swapKey?: string;
+}
+
+/** Smoothly cross-blurs and scales between icon states (respects reduced motion). */
+export function IconSwap({
+  name,
+  filled = false,
+  swapKey,
+  size = 22,
+  className = "",
+  ...rest
+}: IconSwapProps) {
+  const prefersReducedMotion = useReducedMotion();
+  const resolvedKey = swapKey ?? `${name}-${filled ? "filled" : "outline"}`;
+
+  if (prefersReducedMotion) {
+    return (
+      <AppIcon
+        name={name}
+        filled={filled}
+        size={size}
+        className={className}
+        {...rest}
+      />
+    );
+  }
+
+  return (
+    <span
+      className="relative inline-flex shrink-0 items-center justify-center"
+      style={{ width: size, height: size }}
+    >
+      <AnimatePresence mode="popLayout" initial={false}>
+        <motion.span
+          key={resolvedKey}
+          initial={{ opacity: 0, scale: 0.88, filter: "blur(2px)" }}
+          animate={{ opacity: 1, scale: 1, filter: "blur(0px)" }}
+          exit={{ opacity: 0, scale: 0.88, filter: "blur(2px)" }}
+          transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+          className="inline-flex items-center justify-center"
+        >
+          <AppIcon
+            name={name}
+            filled={filled}
+            size={size}
+            className={className}
+            {...rest}
+          />
+        </motion.span>
+      </AnimatePresence>
+    </span>
+  );
+}
+
 function renderIconPaths(name: AppIconName, filled: boolean) {
   switch (name) {
     case "home":
       return filled ? (
+        <path
+          d="M3.5 10.6L12 3.5l8.5 7.1V20a1.5 1.5 0 0 1-1.5 1.5h-4.5v-5.75a2.5 2.5 0 0 0-5 0v5.75H5A1.5 1.5 0 0 1 3.5 20v-9.4z"
+          fill="currentColor"
+          stroke="none"
+        />
+      ) : (
+        <path d="M3.5 10.6L12 3.5l8.5 7.1V19.5a1.5 1.5 0 0 1-1.5 1.5h-4.5v-5.5a2.5 2.5 0 0 0-5 0V21H5a1.5 1.5 0 0 1-1.5-1.5v-8.9z" />
+      );
+
+    case "utensils":
+      return filled ? (
         <>
+          <path d="M5.75 3v6.8a2.75 2.75 0 0 0 5.5 0V3" strokeWidth={2.3} />
+          <path d="M8.5 3v18" strokeWidth={2.3} />
           <path
-            d="M3.5 10.6L12 3.5l8.5 7.1V20a1.5 1.5 0 0 1-1.5 1.5h-4.5v-5.75a2.5 2.5 0 0 0-5 0v5.75H5A1.5 1.5 0 0 1 3.5 20v-9.4z"
+            d="M15.2 3c2.4 1.6 3.3 4.5 3.3 8.2v.3a1 1 0 0 1-1 1h-1.3V21a1 1 0 0 1-2 0V4a1 1 0 0 1 1-1z"
             fill="currentColor"
             stroke="none"
           />
         </>
       ) : (
-        <>
-          <path d="M3.5 10.6L12 3.5l8.5 7.1V19.5a1.5 1.5 0 0 1-1.5 1.5h-4.5v-5.5a2.5 2.5 0 0 0-5 0V21H5a1.5 1.5 0 0 1-1.5-1.5v-8.9z" />
-        </>
-      );
-
-    case "utensils":
-      return (
         <>
           <path d="M6 3v7.5a2.5 2.5 0 0 0 5 0V3" />
           <path d="M8.5 3v18" />
@@ -102,13 +167,53 @@ function renderIconPaths(name: AppIconName, filled: boolean) {
       );
 
     case "dumbbell":
-      return (
+      return filled ? (
+        <>
+          <rect
+            x="2.2"
+            y="8"
+            width="2.6"
+            height="8"
+            rx="1.1"
+            fill="currentColor"
+            stroke="none"
+          />
+          <rect
+            x="5.4"
+            y="5.7"
+            width="3.1"
+            height="12.6"
+            rx="1.3"
+            fill="currentColor"
+            stroke="none"
+          />
+          <rect
+            x="15.5"
+            y="5.7"
+            width="3.1"
+            height="12.6"
+            rx="1.3"
+            fill="currentColor"
+            stroke="none"
+          />
+          <rect
+            x="19.2"
+            y="8"
+            width="2.6"
+            height="8"
+            rx="1.1"
+            fill="currentColor"
+            stroke="none"
+          />
+          <path d="M8.5 12h7" strokeWidth={2.8} />
+        </>
+      ) : (
         <>
           <path d="M6.5 6.5v11" />
           <path d="M17.5 6.5v11" />
           <path d="M3.5 8.5v7" />
           <path d="M20.5 8.5v7" />
-          <path d="M6.5 12h11" strokeWidth={filled ? 2.6 : 2} />
+          <path d="M6.5 12h11" strokeWidth={2} />
         </>
       );
 
@@ -194,7 +299,12 @@ function renderIconPaths(name: AppIconName, filled: boolean) {
       return (
         <>
           <path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h2l1.2-1.8a1.5 1.5 0 0 1 1.25-.7h2.1a1.5 1.5 0 0 1 1.25.7L15.5 6h2A2.5 2.5 0 0 1 20 8.5v9A2.5 2.5 0 0 1 17.5 20h-11A2.5 2.5 0 0 1 4 17.5v-9z" />
-          <circle cx="12" cy="13" r="3.5" fill={filled ? "currentColor" : "none"} />
+          <circle
+            cx="12"
+            cy="13"
+            r="3.5"
+            fill={filled ? "currentColor" : "none"}
+          />
         </>
       );
 
@@ -233,7 +343,16 @@ function renderIconPaths(name: AppIconName, filled: boolean) {
       );
 
     case "snowflake":
-      return (
+      return filled ? (
+        <>
+          <circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none" />
+          <path d="M12 3v18" strokeWidth={2.35} />
+          <path d="M4.2 7.5l15.6 9" strokeWidth={2.35} />
+          <path d="M19.8 7.5l-15.6 9" strokeWidth={2.35} />
+          <path d="M9.5 5L12 7l2.5-2" strokeWidth={2.3} />
+          <path d="M9.5 19l2.5-2 2.5 2" strokeWidth={2.3} />
+        </>
+      ) : (
         <>
           <path d="M12 3v18" />
           <path d="M4.2 7.5l15.6 9" />
@@ -322,7 +441,17 @@ function renderIconPaths(name: AppIconName, filled: boolean) {
       );
 
     case "trash":
-      return (
+      return filled ? (
+        <>
+          <path d="M4.5 6.5h15" strokeWidth={2.3} />
+          <path d="M9.5 6.5V4.5a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v2" strokeWidth={2.3} />
+          <path
+            d="M6.8 8h10.4l-.8 11.2a1.6 1.6 0 0 1-1.6 1.5H9.2a1.6 1.6 0 0 1-1.6-1.5L6.8 8z"
+            fill="currentColor"
+            stroke="none"
+          />
+        </>
+      ) : (
         <>
           <path d="M4.5 6.5h15" />
           <path d="M9.5 6.5V4.5a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v2" />
@@ -331,7 +460,20 @@ function renderIconPaths(name: AppIconName, filled: boolean) {
       );
 
     case "edit":
-      return (
+      return filled ? (
+        <>
+          <path
+            d="M14.2 6.1l3.7 3.7-9.1 9.1-4.5.9.9-4.5 9-9.2z"
+            fill="currentColor"
+            stroke="none"
+          />
+          <path
+            d="M15.8 4.5l1.1-1.1a1.6 1.6 0 0 1 2.3 0l1.4 1.4a1.6 1.6 0 0 1 0 2.3l-1.1 1.1-3.7-3.7z"
+            fill="currentColor"
+            stroke="none"
+          />
+        </>
+      ) : (
         <>
           <path d="M16.5 4.2l3.3 3.3L8.2 19.1l-4.1.8.8-4.1L16.5 4.2z" />
           <path d="M14.2 6.5l3.3 3.3" />
@@ -390,7 +532,19 @@ function renderIconPaths(name: AppIconName, filled: boolean) {
       );
 
     case "search":
-      return (
+      return filled ? (
+        <>
+          <circle
+            cx="11"
+            cy="11"
+            r="6.5"
+            fill="currentColor"
+            fillOpacity={0.18}
+            strokeWidth={2.4}
+          />
+          <path d="M15.8 15.8L20.5 20.5" strokeWidth={2.5} />
+        </>
+      ) : (
         <>
           <circle cx="11" cy="11" r="6.5" />
           <path d="M16 16l4.5 4.5" />
@@ -398,7 +552,25 @@ function renderIconPaths(name: AppIconName, filled: boolean) {
       );
 
     case "calendar":
-      return (
+      return filled ? (
+        <>
+          <path
+            d="M3.5 7.5A2.5 2.5 0 0 1 6 5h12a2.5 2.5 0 0 1 2.5 2.5V10h-17V7.5z"
+            fill="currentColor"
+            stroke="none"
+          />
+          <rect
+            x="3.5"
+            y="5"
+            width="17"
+            height="15.5"
+            rx="2.5"
+            strokeWidth={2.3}
+          />
+          <path d="M8 2.8v3.6" strokeWidth={2.3} />
+          <path d="M16 2.8v3.6" strokeWidth={2.3} />
+        </>
+      ) : (
         <>
           <rect x="3.5" y="5" width="17" height="15.5" rx="2.5" />
           <path d="M8 3v4" />
