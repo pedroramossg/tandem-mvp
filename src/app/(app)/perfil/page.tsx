@@ -11,9 +11,9 @@ import {
   urlBase64ToUint8Array,
   waitForServiceWorkerReady,
 } from "@/app/(auth)/onboarding/onboarding-helpers";
-import { ApolloMascot } from "@/components/apollo/ApolloMascot";
 import { AnimatedNumber } from "@/components/ui/AnimatedNumber";
 import { AppIcon, IconSwap } from "@/components/ui/AppIcon";
+import { AvatarCropSheet } from "@/components/ui/AvatarCropSheet";
 import { GroupedRow, GroupedSection } from "@/components/ui/GroupedSection";
 import { SkeletonCard } from "@/components/ui/Skeleton";
 import { SpringSheet } from "@/components/ui/SpringSheet";
@@ -94,6 +94,7 @@ export default function PerfilPage() {
 
   // Profile photo state
   const [avatarBusy, setAvatarBusy] = useState(false);
+  const [pendingAvatarFile, setPendingAvatarFile] = useState<File | null>(null);
 
   // Pairing state
   const [generatedCode, setGeneratedCode] = useState<string | null>(null);
@@ -220,10 +221,16 @@ export default function PerfilPage() {
     };
   }, [loadAll]);
 
-  const handleAvatarUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+  const handleAvatarFileSelect = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file || avatarBusy) return;
+    triggerHaptic("light");
+    setPendingAvatarFile(file);
+  };
+
+  const handleCroppedAvatarUpload = async (croppedFile: File) => {
+    if (avatarBusy) return;
 
     setErrorBanner(null);
     setStatusBanner(null);
@@ -232,7 +239,7 @@ export default function PerfilPage() {
     showApolloThinking("Enviando foto de perfil...");
 
     try {
-      const uploaded = await uploadAvatarPhoto(file);
+      const uploaded = await uploadAvatarPhoto(croppedFile);
       const res = await fetch("/api/auth/me", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
@@ -605,12 +612,14 @@ export default function PerfilPage() {
 
   const handleShareInviteCode = async (code: string) => {
     triggerHaptic("light");
-    const shareText = `Entre no nosso Tandem com o código: ${code}`;
+    const inviteUrl = `${window.location.origin}/login?code=${encodeURIComponent(code)}`;
+    const shareText = `Entre no nosso Tandem! Link direto: ${inviteUrl}\n\nCódigo: ${code}`;
     if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
       try {
         await navigator.share({
           title: "Convite do Tandem",
           text: shareText,
+          url: inviteUrl,
         });
         return;
       } catch (err) {
@@ -618,6 +627,16 @@ export default function PerfilPage() {
           return;
         }
       }
+    }
+    try {
+      const copied = await writeInviteCodeToClipboard(shareText);
+      if (copied) {
+        triggerHaptic("confirm");
+        showApolloSuccess("Link e código copiados! Envie para seu par.", "laugh_wave");
+        return;
+      }
+    } catch {
+      // Fallback to copying just the invite code below
     }
     await handleCopyInviteCode(code);
   };
@@ -857,12 +876,9 @@ export default function PerfilPage() {
                 calendarDays,
                 profile.user.timezone
               );
-              const coupleStreakValue = profile.couple?.coupleStreak ?? 0;
               const partnerName = profile.couple?.paired
                 ? profile.couple.partner?.displayName?.trim() || "Seu par"
                 : null;
-              const displayWaterGoal =
-                waterGoalMl.trim() || String(profile.user.dailyWaterGoalMl || 2000);
 
               const bobTransition = (duration: number, delay: number) =>
                 prefersReducedMotion
@@ -889,41 +905,7 @@ export default function PerfilPage() {
                     />
 
                     <div className="relative z-10 flex flex-col items-center">
-                      {/* Orbiting Top Pills */}
-                      <div className="mb-4 flex flex-wrap items-center justify-center gap-2">
-                        <motion.span
-                          animate={
-                            prefersReducedMotion ? undefined : { y: [0, -4, 0] }
-                          }
-                          transition={bobTransition(3.4, 0)}
-                          className="inline-flex items-center gap-1.5 rounded-full border border-[var(--accent-mint-border)] bg-[var(--accent-mint-soft)] px-3 py-1 text-[12px] font-semibold text-[var(--accent-mint-text)] shadow-sm"
-                        >
-                          <AppIcon name="flame" filled size={13} />
-                          <span className="font-lcd">
-                            {coupleStreakValue} dias no Tandem
-                          </span>
-                        </motion.span>
-
-                        <motion.span
-                          animate={
-                            prefersReducedMotion ? undefined : { y: [0, 3, 0] }
-                          }
-                          transition={bobTransition(3.8, 0.4)}
-                          className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-1)]/90 px-3 py-1 text-[12px] font-semibold text-[var(--text-primary)] shadow-sm"
-                        >
-                          <AppIcon
-                            name="drop"
-                            filled
-                            size={13}
-                            className="text-[var(--accent-mint-text)]"
-                          />
-                          <span className="font-lcd">
-                            Água {displayWaterGoal}ml
-                          </span>
-                        </motion.span>
-                      </div>
-
-                      {/* Centered Avatar + Floating Camera Badge + Apollo Mascot */}
+                      {/* Centered Avatar + Floating Camera Badge */}
                       <div className="relative inline-flex items-center justify-center">
                         <div
                           aria-hidden="true"
@@ -949,20 +931,10 @@ export default function PerfilPage() {
                             accept="image/jpeg,image/png,image/webp,image/avif"
                             aria-label="Alterar foto de perfil"
                             disabled={avatarBusy}
-                            onChange={(e) => void handleAvatarUpload(e)}
+                            onChange={handleAvatarFileSelect}
                             className="sr-only focus-visible:outline-none"
                           />
                         </label>
-
-                        <motion.div
-                          animate={
-                            prefersReducedMotion ? undefined : { y: [0, -3, 0] }
-                          }
-                          transition={bobTransition(3.1, 0.2)}
-                          className="pointer-events-none absolute -right-10 -top-2"
-                        >
-                          <ApolloMascot state="fire" size={44} decorative />
-                        </motion.div>
                       </div>
 
                       <h2 className="mt-4 text-[22px] font-bold tracking-[-0.02em] text-[var(--text-primary)]">
@@ -1117,7 +1089,7 @@ export default function PerfilPage() {
                     accept="image/jpeg,image/png,image/webp,image/avif"
                     aria-label="Trocar foto de perfil"
                     disabled={avatarBusy}
-                    onChange={(e) => void handleAvatarUpload(e)}
+                    onChange={handleAvatarFileSelect}
                     className="sr-only focus-visible:outline-none"
                   />
                 </label>
@@ -1140,7 +1112,7 @@ export default function PerfilPage() {
                         accept="image/jpeg,image/png,image/webp,image/avif"
                         aria-label="Selecionar nova foto de perfil"
                         disabled={avatarBusy}
-                        onChange={(e) => void handleAvatarUpload(e)}
+                        onChange={handleAvatarFileSelect}
                         className="sr-only focus-visible:outline-none"
                       />
                     </label>
@@ -1156,8 +1128,6 @@ export default function PerfilPage() {
                     )}
                   </div>
                 </div>
-
-                <ApolloMascot state="blink" size={48} decorative />
               </div>
 
               {profile.couple?.paired && profile.couple.partner ? (
@@ -1694,6 +1664,16 @@ export default function PerfilPage() {
           </div>
         )}
       </SpringSheet>
+
+      <AvatarCropSheet
+        open={pendingAvatarFile !== null}
+        file={pendingAvatarFile}
+        onCancel={() => setPendingAvatarFile(null)}
+        onConfirm={(croppedFile) => {
+          setPendingAvatarFile(null);
+          void handleCroppedAvatarUpload(croppedFile);
+        }}
+      />
     </div>
   );
 }
