@@ -9,6 +9,7 @@ import {
   useState,
   type ChangeEvent,
 } from "react";
+import { ApolloMascot } from "@/components/apollo/ApolloMascot";
 import { AppIcon } from "@/components/ui/AppIcon";
 import { GroupedSection } from "@/components/ui/GroupedSection";
 import { SkeletonRow } from "@/components/ui/Skeleton";
@@ -19,6 +20,11 @@ import {
 } from "@/lib/catalog/exercises";
 import { uploadCouplePhoto } from "@/lib/client/upload-photo";
 import { safeRandomUuid } from "@/lib/client-uuid";
+import {
+  showApolloError,
+  showApolloSuccess,
+  showApolloThinking,
+} from "@/lib/feedback-hud";
 import { triggerHaptic } from "@/lib/haptics";
 import type {
   PreviousExerciseSet,
@@ -508,6 +514,7 @@ export function ActiveWorkoutSheet({
     savingRef.current = true;
     setSaving(true);
     triggerHaptic("light");
+    showApolloThinking("Salvando treino...");
 
     try {
       const res = await fetch("/api/workouts/sessions", {
@@ -534,11 +541,14 @@ export function ActiveWorkoutSheet({
 
       if (!res.ok || !body.session) {
         triggerHaptic("error");
-        setErrorBanner(body.error || "Não foi possível salvar o treino.");
+        const msg = body.error || "Não foi possível salvar o treino.";
+        setErrorBanner(msg);
+        showApolloError(msg);
         return;
       }
 
       triggerHaptic("confirm");
+      showApolloSuccess("Treino pago! +Streak!", "flex");
       onSaved?.({
         ...body.session,
         sets: body.sets ?? [],
@@ -546,7 +556,9 @@ export function ActiveWorkoutSheet({
       onClose();
     } catch {
       triggerHaptic("error");
-      setErrorBanner("Falha de conexão ao salvar treino.");
+      const msg = "Falha de conexão ao salvar treino.";
+      setErrorBanner(msg);
+      showApolloError(msg);
     } finally {
       savingRef.current = false;
       setSaving(false);
@@ -637,18 +649,23 @@ export function ActiveWorkoutSheet({
 
             {/* Beveled LCD Rest Timer */}
             {restActive && (
-              <LcdRestTimer
-                remainingSeconds={restRemaining}
-                totalSeconds={restTotal}
-                exerciseLabel={restExerciseLabel}
-                onAdjust={(delta) =>
-                  setRestRemaining((prev) => Math.max(5, prev + delta))
-                }
-                onSkip={() => {
-                  setRestActive(false);
-                  setRestRemaining(0);
-                }}
-              />
+              <div className="flex items-center gap-3">
+                <ApolloMascot state="blink" size={44} decorative />
+                <div className="min-w-0 flex-1">
+                  <LcdRestTimer
+                    remainingSeconds={restRemaining}
+                    totalSeconds={restTotal}
+                    exerciseLabel={restExerciseLabel}
+                    onAdjust={(delta) =>
+                      setRestRemaining((prev) => Math.max(5, prev + delta))
+                    }
+                    onSkip={() => {
+                      setRestActive(false);
+                      setRestRemaining(0);
+                    }}
+                  />
+                </div>
+              </div>
             )}
 
             {/* Empty Free Workout Prompt */}
@@ -832,7 +849,7 @@ export function ActiveWorkoutSheet({
                                 )
                               );
                             }}
-                            className="font-lcd min-h-[44px] w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-1)] px-2 text-center text-[15px] font-semibold text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-mint-border)] focus:outline-none"
+                            className="font-lcd min-h-[44px] w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-1)] px-2 text-center text-[15px] font-semibold text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-mint-border)] focus:outline-none focus-visible:outline-none"
                           />
 
                           <input
@@ -859,7 +876,7 @@ export function ActiveWorkoutSheet({
                                 )
                               );
                             }}
-                            className="font-lcd min-h-[44px] w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-1)] px-2 text-center text-[15px] font-semibold text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-mint-border)] focus:outline-none"
+                            className="font-lcd min-h-[44px] w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-1)] px-2 text-center text-[15px] font-semibold text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-mint-border)] focus:outline-none focus-visible:outline-none"
                           />
 
                           <button
@@ -964,7 +981,7 @@ export function ActiveWorkoutSheet({
                 onChange={(e) => setPickerQuery(e.target.value)}
                 placeholder="Buscar supino, agachamento, ombro..."
                 aria-label="Buscar exercício no catálogo"
-                className="min-h-[44px] flex-1 bg-transparent text-[15px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                className="min-h-[44px] flex-1 bg-transparent text-[15px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus-visible:outline-none"
               />
               {pickerQuery && (
                 <button
@@ -1090,6 +1107,16 @@ export function ActiveWorkoutSheet({
 
         {viewMode === "finish" && (
           <div className="space-y-4">
+            <div className="flex flex-col items-center rounded-[24px] border border-[var(--border-hairline)] bg-[var(--surface-2)] px-4 py-5 text-center">
+              <ApolloMascot state="flex" size={88} moodGlow="mint" />
+              <p className="mt-3 text-[16px] font-bold tracking-[-0.02em] text-[var(--text-primary)]">
+                Treino concluído!
+              </p>
+              <p className="font-lcd mt-0.5 text-[12px] text-[var(--text-secondary)]">
+                {formatMmSs(elapsedSeconds)} · {stats.liveVolumeKg.toFixed(0)} kg · {stats.completedWorkingSets} séries válidas
+              </p>
+            </div>
+
             {!paired && (
               <GroupedSection>
                 <div className="flex items-center justify-between gap-3 px-4 py-3">
@@ -1116,7 +1143,7 @@ export function ActiveWorkoutSheet({
                   maxLength={120}
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
-                  className="mt-1 min-h-[44px] w-full bg-transparent text-[16px] font-semibold text-[var(--text-primary)] focus:outline-none"
+                  className="mt-1 min-h-[44px] w-full bg-transparent text-[16px] font-semibold text-[var(--text-primary)] focus:outline-none focus-visible:outline-none"
                 />
               </div>
               <div className="flex items-center justify-between px-4 py-3 text-[14px]">
@@ -1142,7 +1169,7 @@ export function ActiveWorkoutSheet({
                   onChange={(e) => setNotes(e.target.value)}
                   placeholder="Como foi a progressão de carga hoje?"
                   aria-label="Notas do treino"
-                  className="w-full bg-transparent text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                  className="w-full bg-transparent text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus-visible:outline-none"
                 />
               </div>
 

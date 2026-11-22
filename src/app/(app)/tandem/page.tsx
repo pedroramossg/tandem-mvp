@@ -1,30 +1,72 @@
 "use client";
 
+import { motion, useReducedMotion } from "motion/react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ChangeEvent,
   type FormEvent,
 } from "react";
+import { ApolloMascot } from "@/components/apollo/ApolloMascot";
 import { FeedList } from "@/components/social/FeedList";
-import { AppIcon } from "@/components/ui/AppIcon";
+import { AppIcon, IconSwap } from "@/components/ui/AppIcon";
 import { GroupedSection } from "@/components/ui/GroupedSection";
 import { SkeletonCard } from "@/components/ui/Skeleton";
+import { SpringSheet } from "@/components/ui/SpringSheet";
 import { StickyHeader } from "@/components/ui/StickyHeader";
+import { UserAvatar } from "@/components/ui/UserAvatar";
 import { uploadCouplePhoto } from "@/lib/client/upload-photo";
+import {
+  showApolloError,
+  showApolloSuccess,
+  showApolloThinking,
+} from "@/lib/feedback-hud";
 import { triggerHaptic } from "@/lib/haptics";
 import type {
   FeedPostClientItem,
+  FeedPostType,
   MeProfileResponse,
   ReactionType,
 } from "@/lib/types/app";
 
+type FeedFilterValue = "all" | "meal" | "workout" | "chat";
+
+const FEED_FILTERS: ReadonlyArray<{
+  value: FeedFilterValue;
+  label: string;
+}> = [
+  { value: "all", label: "Todos" },
+  { value: "meal", label: "Refeições" },
+  { value: "workout", label: "Treinos" },
+  { value: "chat", label: "Recados" },
+];
+
+const POST_TYPE_CHECKIN_LABEL: Record<FeedPostType, string> = {
+  meal: "Refeição",
+  workout: "Treino",
+  streak: "Streak",
+  chat: "Recado",
+};
+
+function getPartnerCheckinLabel(
+  items: FeedPostClientItem[],
+  userId: string | null | undefined,
+  fallback: string
+): string {
+  if (!userId) return fallback;
+  const latest = items.find((post) => post.authorId === userId);
+  if (!latest) return fallback;
+  return POST_TYPE_CHECKIN_LABEL[latest.postType] ?? fallback;
+}
+
 export default function TandemPage() {
   const router = useRouter();
+  const prefersReducedMotion = Boolean(useReducedMotion());
   const [me, setMe] = useState<MeProfileResponse | null>(null);
   const [items, setItems] = useState<FeedPostClientItem[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
@@ -33,21 +75,23 @@ export default function TandemPage() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [unpaired, setUnpaired] = useState(false);
 
-  // Search (250ms debounce)
+  // Filter & Search (250ms debounce)
+  const [activeFilter, setActiveFilter] = useState<FeedFilterValue>("all");
   const [searchInput, setSearchInput] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
 
-  // Quick composer
+  // Compose SpringSheet state
+  const [composeOpen, setComposeOpen] = useState(false);
   const [caption, setCaption] = useState("");
   const [photoUrl, setPhotoUrl] = useState<string | null>(null);
   const [photoUploading, setPhotoUploading] = useState(false);
   const [posting, setPosting] = useState(false);
   const postingRef = useRef(false);
+  const quickCameraInputRef = useRef<HTMLInputElement | null>(null);
 
   // Nudges & feedback
   const [nudgeBusy, setNudgeBusy] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
-  const [statusBanner, setStatusBanner] = useState<string | null>(null);
 
   useEffect(() => {
     const id = window.setTimeout(() => {
@@ -140,14 +184,19 @@ export default function TandemPage() {
     if (!file) return;
 
     setErrorBanner(null);
+    setComposeOpen(true);
     setPhotoUploading(true);
+    showApolloThinking("Enviando foto...");
     try {
       const uploaded = await uploadCouplePhoto(file);
       setPhotoUrl(uploaded.url);
       triggerHaptic("confirm");
+      showApolloSuccess("Foto pronta!", "laugh_wave");
     } catch (err) {
       triggerHaptic("error");
-      setErrorBanner(err instanceof Error ? err.message : "Erro ao enviar foto.");
+      const msg = err instanceof Error ? err.message : "Erro ao enviar foto.";
+      setErrorBanner(msg);
+      showApolloError(msg);
     } finally {
       setPhotoUploading(false);
     }
@@ -159,15 +208,17 @@ export default function TandemPage() {
     const trimmedCaption = caption.trim();
     if (!trimmedCaption && !photoUrl) {
       triggerHaptic("error");
-      setErrorBanner("Escreva um recado ou selecione uma foto para publicar.");
+      const msg = "Escreva um recado ou selecione uma foto para publicar.";
+      setErrorBanner(msg);
+      showApolloError(msg);
       return;
     }
 
     setErrorBanner(null);
-    setStatusBanner(null);
     postingRef.current = true;
     setPosting(true);
     triggerHaptic("light");
+    showApolloThinking("Publicando no Tandem...");
 
     try {
       const res = await fetch("/api/social/posts", {
@@ -187,18 +238,23 @@ export default function TandemPage() {
 
       if (!res.ok || !body.post) {
         triggerHaptic("error");
-        setErrorBanner(body.error || "Não foi possível publicar no feed.");
+        const msg = body.error || "Não foi possível publicar no feed.";
+        setErrorBanner(msg);
+        showApolloError(msg);
         return;
       }
 
       setItems((prev) => [body.post!, ...prev]);
       setCaption("");
       setPhotoUrl(null);
+      setComposeOpen(false);
       triggerHaptic("confirm");
-      setStatusBanner("Publicado no Tandem!");
+      showApolloSuccess("Publicado no Tandem!", "laugh_wave");
     } catch {
       triggerHaptic("error");
-      setErrorBanner("Falha de rede ao publicar.");
+      const msg = "Falha de rede ao publicar.";
+      setErrorBanner(msg);
+      showApolloError(msg);
     } finally {
       postingRef.current = false;
       setPosting(false);
@@ -252,7 +308,9 @@ export default function TandemPage() {
       if (!res.ok) {
         setItems(previousItems);
         triggerHaptic("error");
-        setErrorBanner(body.error || "Não foi possível registrar reação.");
+        const msg = body.error || "Não foi possível registrar reação.";
+        setErrorBanner(msg);
+        showApolloError(msg);
         return;
       }
 
@@ -266,19 +324,19 @@ export default function TandemPage() {
     } catch {
       setItems(previousItems);
       triggerHaptic("error");
-      setErrorBanner("Erro de rede ao reagir.");
+      const msg = "Erro de rede ao reagir.";
+      setErrorBanner(msg);
+      showApolloError(msg);
     }
   };
 
   const handleNudge = async () => {
     if (nudgeBusy) return;
     setErrorBanner(null);
-    setStatusBanner(null);
     setNudgeBusy(true);
     triggerHaptic("confirm");
-    setStatusBanner(
-      `Cutucada enviada para ${me?.couple?.partner?.displayName ?? "seu par"}!`
-    );
+    const targetName = me?.couple?.partner?.displayName ?? "seu par";
+    showApolloThinking(`Cutucando ${targetName}...`);
 
     try {
       const res = await fetch("/api/social/nudges", {
@@ -288,24 +346,41 @@ export default function TandemPage() {
       });
       if (!res.ok) {
         const body = (await res.json().catch(() => ({}))) as { error?: string };
-        setStatusBanner(null);
         triggerHaptic("error");
-        setErrorBanner(
+        const msg =
           res.status === 429
             ? "Limite de cutucadas por hora atingido."
-            : body.error || "Não foi possível cutucar agora."
-        );
+            : body.error || "Não foi possível cutucar agora.";
+        setErrorBanner(msg);
+        showApolloError(msg);
+        return;
       }
+      showApolloSuccess(`Cutucada enviada para ${targetName}!`, "laugh_wave");
     } catch {
-      setStatusBanner(null);
       triggerHaptic("error");
-      setErrorBanner("Erro de rede ao cutucar.");
+      const msg = "Erro de rede ao cutucar.";
+      setErrorBanner(msg);
+      showApolloError(msg);
     } finally {
       setNudgeBusy(false);
     }
   };
 
-  const partnerName = me?.couple?.partner?.displayName;
+  const partner = me?.couple?.partner;
+  const partnerName = partner?.displayName;
+  const isPairedCouple = !unpaired && Boolean(me?.couple?.paired && partner);
+
+  const filteredItems = useMemo(() => {
+    if (activeFilter === "all") return items;
+    return items.filter((post) => post.postType === activeFilter);
+  }, [activeFilter, items]);
+
+  const myStatusLabel = getPartnerCheckinLabel(items, me?.user?.id, "Você");
+  const partnerStatusLabel = getPartnerCheckinLabel(
+    items,
+    partner?.id,
+    "Conectado"
+  );
 
   return (
     <div>
@@ -313,25 +388,22 @@ export default function TandemPage() {
         title="Tandem"
         subtitle={partnerName ? `Você e ${partnerName}` : "Feed privado do casal"}
         rightAction={
-          !unpaired && partnerName ? (
-            <button
-              type="button"
-              disabled={nudgeBusy}
-              onClick={() => void handleNudge()}
-              className="pressable-touch flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-full border border-[var(--accent-mint-border)] bg-[var(--accent-mint-soft)] px-3.5 text-[13px] font-semibold text-[var(--accent-mint-text)] disabled:opacity-60"
-            >
-              <AppIcon name="bell" size={15} />
-              <span>Cutucar</span>
-            </button>
-          ) : (
-            <Link
-              href="/perfil"
-              aria-label="Perfil e configurações"
-              className="pressable-touch flex h-11 w-11 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--surface-2)] text-[var(--text-primary)]"
-            >
+          <Link
+            href="/perfil"
+            aria-label="Perfil e configurações"
+            onClick={() => triggerHaptic("light")}
+            className="pressable-touch flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--surface-2)] text-[var(--text-primary)]"
+          >
+            {me?.user ? (
+              <UserAvatar
+                src={me.user.avatarUrl}
+                name={me.user.displayName}
+                size={34}
+              />
+            ) : (
               <AppIcon name="settings" size={20} />
-            </Link>
-          )
+            )}
+          </Link>
         }
       />
 
@@ -342,15 +414,6 @@ export default function TandemPage() {
             className="rounded-2xl border border-[var(--status-danger-border)] bg-[var(--status-danger-soft)] px-4 py-3 text-[13px] font-medium text-[var(--status-danger)]"
           >
             {errorBanner}
-          </div>
-        )}
-
-        {statusBanner && (
-          <div
-            role="status"
-            className="rounded-2xl border border-[var(--accent-mint-border)] bg-[var(--status-success-soft)] px-4 py-3 text-[13px] font-medium text-[var(--status-success)]"
-          >
-            {statusBanner}
           </div>
         )}
 
@@ -378,66 +441,149 @@ export default function TandemPage() {
           </GroupedSection>
         ) : (
           <>
-            {/* Quick Chat / Photo Composer */}
-            <form
-              onSubmit={handleCreatePost}
-              className="opal-ambient-card space-y-3 p-4"
-            >
-              <textarea
-                rows={2}
-                maxLength={1000}
-                value={caption}
-                onChange={(e) => setCaption(e.target.value)}
-                placeholder="Mande um recado, foto do treino ou prato de hoje..."
-                aria-label="Novo recado no Tandem"
-                className="w-full resize-none bg-transparent text-[15px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
-              />
+            {/* Couples Story Status Strip */}
+            {isPairedCouple && (
+              <section
+                aria-label="Status do casal"
+                className="flex items-center justify-between gap-2 rounded-[24px] border border-[var(--border-hairline)] bg-[var(--surface-2)] px-3.5 py-3"
+              >
+                <div className="flex min-w-0 items-center gap-3 overflow-x-auto py-0.5">
+                  <div className="flex shrink-0 flex-col items-center gap-1">
+                    <UserAvatar
+                      src={me?.user?.avatarUrl}
+                      name={me?.user?.displayName}
+                      size={52}
+                      ring="mint"
+                    />
+                    <span className="max-w-[64px] truncate text-[11px] font-semibold text-[var(--text-primary)]">
+                      {me?.user?.displayName?.split(" ")[0] ?? "Você"}
+                    </span>
+                    <span className="rounded-full bg-[var(--accent-mint-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent-mint-text)]">
+                      {myStatusLabel}
+                    </span>
+                  </div>
 
-              {photoUrl && (
-                <div className="relative">
-                  <img
-                    src={photoUrl}
-                    alt="Prévia da foto"
-                    loading="lazy"
-                    decoding="async"
-                    className="max-h-56 w-full rounded-2xl object-cover"
-                  />
-                  <button
-                    type="button"
-                    aria-label="Remover foto"
-                    onClick={() => setPhotoUrl(null)}
-                    className="absolute top-2 right-2 flex h-11 w-11 cursor-pointer items-center justify-center rounded-full bg-[var(--surface-glass-strong)] text-[var(--text-primary)]"
-                  >
-                    <AppIcon name="close" size={18} />
-                  </button>
+                  <div className="flex shrink-0 flex-col items-center gap-1">
+                    <UserAvatar
+                      src={partner?.avatarUrl}
+                      name={partner?.displayName}
+                      size={52}
+                      ring="violet"
+                    />
+                    <span className="max-w-[64px] truncate text-[11px] font-semibold text-[var(--text-primary)]">
+                      {partnerName?.split(" ")[0] ?? "Par"}
+                    </span>
+                    <span className="rounded-full bg-[var(--accent-violet-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent-violet)]">
+                      {partnerStatusLabel}
+                    </span>
+                  </div>
+
+                  <div className="flex shrink-0 flex-col items-center gap-1">
+                    <span className="inline-flex h-[52px] w-[52px] items-center justify-center rounded-full bg-[var(--surface-3)]">
+                      <ApolloMascot state="fire" size={52} decorative />
+                    </span>
+                    <span className="text-[11px] font-semibold text-[var(--text-primary)]">
+                      Apollo
+                    </span>
+                    <span className="font-lcd rounded-full bg-[var(--surface-3)] px-2 py-0.5 text-[10px] font-semibold text-[var(--text-secondary)]">
+                      {me?.couple?.coupleStreak ?? 0}d
+                    </span>
+                  </div>
                 </div>
-              )}
-
-              <div className="flex items-center justify-between gap-2">
-                <label className="pressable-touch inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-3)] px-4 text-[13px] font-semibold text-[var(--text-primary)]">
-                  <AppIcon name="camera" size={16} />
-                  <span>{photoUploading ? "Enviando..." : "Foto"}</span>
-                  <input
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp,image/avif"
-                    onChange={handlePhotoSelected}
-                    className="sr-only"
-                  />
-                </label>
 
                 <button
-                  type="submit"
-                  disabled={posting || photoUploading}
-                  className="pressable-touch inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-full bg-[var(--accent-solid-bg)] px-5 text-[14px] font-semibold text-[var(--accent-solid-fg)] disabled:opacity-60"
+                  type="button"
+                  disabled={nudgeBusy}
+                  onClick={() => void handleNudge()}
+                  className="pressable-touch flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--accent-mint-border)] bg-[var(--accent-mint-soft)] px-3.5 text-[13px] font-semibold text-[var(--accent-mint-text)] disabled:opacity-60"
                 >
-                  <AppIcon name="send" size={15} />
-                  <span>{posting ? "Enviando..." : "Publicar"}</span>
+                  <AppIcon name="bell" size={15} />
+                  <span>Cutucar</span>
                 </button>
-              </div>
-            </form>
+              </section>
+            )}
+
+            {/* Compact Compose Trigger Bar */}
+            <div className="flex items-center gap-2.5 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-2)] py-1.5 pr-1.5 pl-2.5">
+              <UserAvatar
+                src={me?.user?.avatarUrl}
+                name={me?.user?.displayName}
+                size={36}
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic("light");
+                  setComposeOpen(true);
+                }}
+                className="min-h-[44px] flex-1 cursor-pointer truncate text-left text-[14px] text-[var(--text-muted)]"
+              >
+                Poste seu prato, carga ou recado...
+              </button>
+
+              <input
+                ref={quickCameraInputRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp,image/avif"
+                onChange={handlePhotoSelected}
+                aria-label="Selecionar foto para publicar"
+                className="sr-only"
+              />
+              <button
+                type="button"
+                aria-label="Publicar foto rápida"
+                onClick={() => {
+                  triggerHaptic("light");
+                  quickCameraInputRef.current?.click();
+                }}
+                className="pressable-touch flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-full bg-[var(--surface-3)] text-[var(--text-primary)]"
+              >
+                <AppIcon name="camera" size={18} />
+              </button>
+            </div>
+
+            {/* Animated Segmented Filter Bar */}
+            <div
+              role="group"
+              aria-label="Filtrar posts do feed"
+              className="grid grid-cols-4 gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-2)] p-1"
+            >
+              {FEED_FILTERS.map((filter) => {
+                const active = activeFilter === filter.value;
+                return (
+                  <button
+                    key={filter.value}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => {
+                      triggerHaptic("light");
+                      setActiveFilter(filter.value);
+                    }}
+                    className={`relative flex min-h-[44px] cursor-pointer items-center justify-center rounded-full px-2 text-[12px] font-semibold transition-colors ${
+                      active
+                        ? "text-[var(--accent-solid-fg)]"
+                        : "text-[var(--text-secondary)]"
+                    }`}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="tandem-feed-filter"
+                        transition={
+                          prefersReducedMotion
+                            ? { duration: 0 }
+                            : { type: "spring", stiffness: 460, damping: 34 }
+                        }
+                        className="absolute inset-0 rounded-full bg-[var(--accent-solid-bg)]"
+                      />
+                    )}
+                    <span className="relative z-10 truncate">{filter.label}</span>
+                  </button>
+                );
+              })}
+            </div>
 
             {/* Debounced 250ms Search */}
-            <div className="flex items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-2)] px-4">
+            <div className="flex items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-2)] px-3.5">
               <AppIcon
                 name="search"
                 size={17}
@@ -449,16 +595,19 @@ export default function TandemPage() {
                 onChange={(e) => setSearchInput(e.target.value)}
                 placeholder="Buscar no histórico do casal..."
                 aria-label="Buscar posts do feed"
-                className="min-h-[44px] flex-1 bg-transparent text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                className="min-h-[44px] flex-1 bg-transparent text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus-visible:outline-none"
               />
               {searchInput && (
                 <button
                   type="button"
                   aria-label="Limpar busca"
-                  onClick={() => setSearchInput("")}
-                  className="flex h-11 w-11 cursor-pointer items-center justify-center text-[var(--text-secondary)]"
+                  onClick={() => {
+                    triggerHaptic("light");
+                    setSearchInput("");
+                  }}
+                  className="flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center text-[var(--text-secondary)]"
                 >
-                  <AppIcon name="close" size={16} />
+                  <IconSwap name="close" swapKey="clear-search" size={16} />
                 </button>
               )}
             </div>
@@ -471,7 +620,7 @@ export default function TandemPage() {
               </div>
             ) : (
               <FeedList
-                items={items}
+                items={filteredItems}
                 currentUserId={me?.user?.id ?? null}
                 hasMore={hasMore}
                 loadingMore={loadingMore}
@@ -492,7 +641,78 @@ export default function TandemPage() {
           </>
         )}
       </div>
+
+      {/* Compose SpringSheet */}
+      <SpringSheet
+        open={composeOpen}
+        onClose={() => setComposeOpen(false)}
+        initialDetent="medium"
+        detents={["medium", "large"]}
+        title="Novo post no Tandem"
+        subtitle={
+          partnerName ? `Compartilhado com ${partnerName}` : "Feed do casal"
+        }
+      >
+        <form onSubmit={handleCreatePost} className="space-y-4">
+          <textarea
+            rows={4}
+            maxLength={1000}
+            value={caption}
+            onChange={(e) => setCaption(e.target.value)}
+            placeholder="Mande um recado, conte sobre o treino ou prato de hoje..."
+            aria-label="Novo recado no Tandem"
+            className="w-full resize-none rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-2)] p-3.5 text-[15px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-mint-border)] focus:outline-none focus-visible:outline-none"
+          />
+
+          {photoUrl && (
+            <div className="relative overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-3)]">
+              <img
+                src={photoUrl}
+                alt="Prévia da foto"
+                loading="lazy"
+                decoding="async"
+                className="max-h-60 w-full object-cover"
+              />
+              <button
+                type="button"
+                aria-label="Remover foto"
+                onClick={() => setPhotoUrl(null)}
+                className="absolute top-2 right-2 flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-full bg-[var(--surface-glass-strong)] text-[var(--text-primary)]"
+              >
+                <AppIcon name="close" size={18} />
+              </button>
+            </div>
+          )}
+
+          <div className="flex items-center justify-between gap-3">
+            <label className="pressable-touch inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-3)] px-4 text-[13px] font-semibold text-[var(--text-primary)]">
+              <AppIcon name="camera" size={16} />
+              <span>
+                {photoUploading
+                  ? "Enviando..."
+                  : photoUrl
+                    ? "Trocar foto"
+                    : "Foto"}
+              </span>
+              <input
+                type="file"
+                accept="image/jpeg,image/png,image/webp,image/avif"
+                onChange={handlePhotoSelected}
+                className="sr-only"
+              />
+            </label>
+
+            <button
+              type="submit"
+              disabled={posting || photoUploading}
+              className="opal-bottom-lit-pill pressable-touch inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-full px-5 text-[14px] font-semibold disabled:opacity-60"
+            >
+              <AppIcon name="send" size={15} />
+              <span>{posting ? "Publicando..." : "Publicar no Tandem"}</span>
+            </button>
+          </div>
+        </form>
+      </SpringSheet>
     </div>
   );
 }
-

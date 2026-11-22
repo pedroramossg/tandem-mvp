@@ -1,8 +1,11 @@
 "use client";
 
+import { motion, useReducedMotion } from "motion/react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { ApolloMascot } from "@/components/apollo/ApolloMascot";
+import { AnimatedNumber } from "@/components/ui/AnimatedNumber";
 import { AppIcon } from "@/components/ui/AppIcon";
 import { GroupedRow, GroupedSection } from "@/components/ui/GroupedSection";
 import { SkeletonCard } from "@/components/ui/Skeleton";
@@ -42,6 +45,7 @@ function formatSessionDate(iso: string): string {
 
 export default function TreinoPage() {
   const router = useRouter();
+  const prefersReducedMotion = Boolean(useReducedMotion());
   const [routineData, setRoutineData] = useState<WorkoutRoutineResponse | null>(
     null
   );
@@ -143,15 +147,41 @@ export default function TreinoPage() {
           </div>
         )}
 
-        {/* Free Workout CTA */}
-        <button
-          type="button"
-          onClick={() => startWorkoutDay(null)}
-          className="opal-bottom-lit-pill pressable-touch flex min-h-[52px] w-full cursor-pointer items-center justify-center gap-2 rounded-full px-5 text-[15px] font-semibold"
+        {/* Weekly Apollo Banner + Free Workout CTA */}
+        <section
+          aria-label="Resumo semanal de treino"
+          className="opal-ambient-card space-y-4 p-4"
         >
-          <AppIcon name="plus" size={18} />
-          <span>Iniciar Treino Livre</span>
-        </button>
+          <div className="flex items-center gap-3.5">
+            <ApolloMascot state="flex" size={76} moodGlow="mint" />
+            <div className="min-w-0 flex-1">
+              <span className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--accent-mint-text)]">
+                Rotina ativa
+              </span>
+              <h2 className="mt-0.5 truncate text-[18px] font-bold tracking-[-0.02em] text-[var(--text-primary)]">
+                {routineData?.routine?.name ?? "Treino de força"}
+              </h2>
+              <p className="mt-1 text-[13px] text-[var(--text-secondary)]">
+                <AnimatedNumber
+                  value={sessions.length}
+                  className="font-bold text-[var(--text-primary)]"
+                />{" "}
+                {sessions.length === 1
+                  ? "sessão registrada"
+                  : "sessões registradas"}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => startWorkoutDay(null)}
+            className="opal-bottom-lit-pill pressable-touch flex min-h-[52px] w-full cursor-pointer items-center justify-center gap-2 rounded-full px-5 text-[15px] font-semibold"
+          >
+            <AppIcon name="plus" size={18} />
+            <span>Iniciar Treino Livre</span>
+          </button>
+        </section>
 
         {loading && !routineData ? (
           <div className="space-y-4">
@@ -189,15 +219,28 @@ export default function TreinoPage() {
                   </div>
                 </GroupedSection>
               ) : (
-                routineData.routine.days.map((day) => {
+                routineData.routine.days.map((day, index) => {
                   const isTodayDay =
                     day.dayOfWeek !== null &&
                     day.dayOfWeek === routineData.dayOfWeek;
                   const lastVolume = lastVolumeByDayId.get(day.id);
 
                   return (
-                    <article
+                    <motion.article
                       key={day.id}
+                      initial={
+                        prefersReducedMotion ? false : { opacity: 0, y: 10 }
+                      }
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={
+                        prefersReducedMotion
+                          ? { duration: 0 }
+                          : {
+                              duration: 0.28,
+                              delay: Math.min(index * 0.05, 0.25),
+                              ease: [0.22, 1, 0.36, 1],
+                            }
+                      }
                       className={`opal-ambient-card p-5 transition-colors ${
                         isTodayDay
                           ? "border-[var(--accent-mint-border)]"
@@ -281,7 +324,7 @@ export default function TreinoPage() {
                         <AppIcon name="dumbbell" size={16} />
                         <span>Iniciar Treino</span>
                       </button>
-                    </article>
+                    </motion.article>
                   );
                 })
               )}
@@ -407,4 +450,3 @@ export default function TreinoPage() {
     </div>
   );
 }
-
