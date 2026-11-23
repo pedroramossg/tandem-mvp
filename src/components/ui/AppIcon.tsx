@@ -38,7 +38,9 @@ export type AppIconName =
   | "eyeOff"
   | "search"
   | "calendar"
-  | "share";
+  | "share"
+  | "activity"
+  | "kimono";
 
 export interface AppIconProps extends Omit<SVGProps<SVGSVGElement>, "name"> {
   name: AppIconName;
@@ -586,6 +588,34 @@ function renderIconPaths(name: AppIconName, filled: boolean) {
           <path d="M12 3v12" />
           <path d="m8 7 4-4 4 4" />
           <path d="M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6" />
+        </>
+      );
+
+    case "activity":
+      return filled ? (
+        <path
+          d="M3 12h3.5l2.5-6.5 4 13 3-8.5 2 2H21"
+          strokeWidth={2.5}
+        />
+      ) : (
+        <path d="M3 12h3.5l2.5-6.5 4 13 3-8.5 2 2H21" />
+      );
+
+    case "kimono":
+      return filled ? (
+        <>
+          <path
+            d="M5.5 5.5 9.5 3.5 12 8.5 14.5 3.5 18.5 5.5 20 9.5l-2.8 1.4-.7 9.6H7.5l-.7-9.6L4 9.5l1.5-4z"
+            fill="currentColor"
+            fillOpacity={0.22}
+            strokeWidth={2.1}
+          />
+          <path d="M7.5 14.5h9" strokeWidth={2.4} />
+        </>
+      ) : (
+        <>
+          <path d="M5.5 5.5 9.5 3.5 12 8.5 14.5 3.5 18.5 5.5 20 9.5l-2.8 1.4-.7 9.6H7.5l-.7-9.6L4 9.5l1.5-4z" />
+          <path d="M7.8 14.5h8.4" />
         </>
       );
   }

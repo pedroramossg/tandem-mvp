@@ -8,11 +8,24 @@ import { AnimatedNumber } from "@/components/ui/AnimatedNumber";
 import { AppIcon, type AppIconName } from "@/components/ui/AppIcon";
 import { UserAvatar } from "@/components/ui/UserAvatar";
 import { triggerHaptic } from "@/lib/haptics";
+import {
+  formatWorkoutSessionSummary,
+  getModalityLabel,
+  normalizeWorkoutModality,
+  parseSessionDetails,
+} from "@/lib/workouts/modalities";
 import type {
   FeedPostClientItem,
   FeedPostType,
   ReactionType,
+  WorkoutModality,
 } from "@/lib/types/app";
+
+const MODALITY_ICONS: Record<WorkoutModality, AppIconName> = {
+  strength: "dumbbell",
+  cardio: "activity",
+  jiujitsu: "kimono",
+};
 
 const REACTION_CHOICES: ReadonlyArray<{
   type: ReactionType;
@@ -234,7 +247,18 @@ export function FeedList({
           const post = items[virtualRow.index];
           if (!post) return null;
 
-          const typeMeta = POST_TYPE_LABELS[post.postType];
+          const workoutModality: WorkoutModality =
+            post.postType === "workout"
+              ? normalizeWorkoutModality(post.metadata.modality)
+              : "strength";
+          const workoutIcon = MODALITY_ICONS[workoutModality];
+          const typeMeta =
+            post.postType === "workout"
+              ? {
+                  label: getModalityLabel(workoutModality),
+                  icon: workoutIcon,
+                }
+              : POST_TYPE_LABELS[post.postType];
           const isMine =
             currentUserId !== null && post.authorId === currentUserId;
           const volumeKg =
@@ -249,13 +273,39 @@ export function FeedList({
             durationSeconds !== null
               ? Math.max(1, Math.round(durationSeconds / 60))
               : null;
-          const hasWorkoutStats = volumeKg !== null || durationMin !== null;
-          const workoutStatsLabel = [
-            volumeKg !== null ? `${volumeKg.toFixed(0)} kg` : null,
-            durationMin !== null ? `${durationMin} min` : null,
-          ]
-            .filter(Boolean)
-            .join(" · ");
+          const setsCount =
+            typeof post.metadata.setsCount === "number"
+              ? post.metadata.setsCount
+              : undefined;
+          const workoutDetails =
+            post.postType === "workout"
+              ? parseSessionDetails(workoutModality, post.metadata.details)
+              : {};
+          const workoutSummary =
+            post.postType === "workout"
+              ? formatWorkoutSessionSummary({
+                  modality: workoutModality,
+                  durationSeconds,
+                  totalVolumeKg: volumeKg,
+                  setsCount,
+                  details: workoutDetails,
+                })
+              : null;
+          const hasWorkoutStats =
+            post.postType === "workout" &&
+            (workoutModality === "strength"
+              ? volumeKg !== null ||
+                durationMin !== null ||
+                setsCount !== undefined
+              : durationMin !== null ||
+                Object.keys(workoutDetails).length > 0);
+          const workoutStatsLabel = workoutSummary
+            ? workoutSummary.secondaryMetric &&
+              workoutSummary.secondaryMetric !==
+                getModalityLabel(workoutModality)
+              ? `${workoutSummary.primaryMetric} · ${workoutSummary.secondaryMetric}`
+              : workoutSummary.primaryMetric
+            : "";
 
           const comments = post.comments ?? [];
           const commentsCount = comments.length;
@@ -365,7 +415,7 @@ export function FeedList({
                   hasWorkoutStats && (
                     <div className="px-4 pb-3">
                       <span className="font-lcd inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-mint-soft)] px-3 py-1.5 text-[12px] font-semibold text-[var(--accent-mint-text)]">
-                        <AppIcon name="dumbbell" size={13} />
+                        <AppIcon name={workoutIcon} size={13} />
                         <span>{workoutStatsLabel}</span>
                       </span>
                     </div>
@@ -386,7 +436,7 @@ export function FeedList({
                     {hasWorkoutStats && (
                       <div className="glass-surface font-lcd absolute bottom-3 left-3 inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[12px] font-semibold text-[var(--text-primary)] shadow-[var(--shadow-glass)]">
                         <AppIcon
-                          name="dumbbell"
+                          name={workoutIcon}
                           size={13}
                           className="text-[var(--accent-mint-text)]"
                         />

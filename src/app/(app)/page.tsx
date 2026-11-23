@@ -1,19 +1,20 @@
 "use client";
 
-import { motion, useReducedMotion } from "motion/react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApolloMascot } from "@/components/apollo/ApolloMascot";
 import { StreakDuelWidget } from "@/components/home/StreakDuelWidget";
 import { AnimatedNumber } from "@/components/ui/AnimatedNumber";
-import { AppIcon } from "@/components/ui/AppIcon";
+import { AppIcon, type AppIconName } from "@/components/ui/AppIcon";
 import { GroupedRow, GroupedSection } from "@/components/ui/GroupedSection";
 import { SkeletonCard } from "@/components/ui/Skeleton";
 import { SpringSheet } from "@/components/ui/SpringSheet";
 import { StickyHeader } from "@/components/ui/StickyHeader";
 import { UserAvatar } from "@/components/ui/UserAvatar";
 import { ActiveWorkoutSheet } from "@/components/workout/ActiveWorkoutSheet";
+import { DynamicIslandTimerPill } from "@/components/workout/LiveActivityTimerCard";
 import { safeRandomUuid } from "@/lib/client-uuid";
 import {
   formatHourDecimal,
@@ -27,14 +28,39 @@ import {
   showApolloThinking,
 } from "@/lib/feedback-hud";
 import { triggerHaptic } from "@/lib/haptics";
+import {
+  ACTIVE_TIMER_SYNC_EVENT,
+  computeTimerClockView,
+  readPersistedActiveTimer,
+  type PersistedActiveTimerState,
+} from "@/lib/workouts/active-timer-storage";
+import {
+  CARDIO_ACTIVITIES,
+  formatWorkoutSessionSummary,
+  getModalityLabel,
+  normalizeWorkoutModality,
+} from "@/lib/workouts/modalities";
 import type {
   MealLogItem,
   MealOptionItem,
   MealSlotItem,
   PreviousExerciseSet,
   TodaySummaryResponse,
+  WorkoutModality,
   WorkoutRoutineDay,
 } from "@/lib/types/app";
+
+const MODALITY_ICONS: Record<WorkoutModality, AppIconName> = {
+  strength: "dumbbell",
+  cardio: "activity",
+  jiujitsu: "kimono",
+};
+
+const MODALITY_BADGE_CLASSES: Record<WorkoutModality, string> = {
+  strength: "bg-[var(--accent-mint-soft)] text-[var(--accent-mint-text)]",
+  cardio: "bg-[var(--accent-lime-soft)] text-[var(--accent-lime)]",
+  jiujitsu: "bg-[var(--accent-peach-soft)] text-[var(--accent-peach)]",
+};
 
 function formatPtBrDate(localDate: string): string {
   try {
@@ -48,6 +74,32 @@ function formatPtBrDate(localDate: string): string {
   } catch {
     return localDate;
   }
+}
+
+function getTimerPillMeta(timer: PersistedActiveTimerState): {
+  label: string;
+  accent: "mint" | "amber";
+} {
+  if (timer.modality === "cardio") {
+    const act = CARDIO_ACTIVITIES.find((a) => a.id === timer.cardioActivityId);
+    const base = `Cardio · ${act?.label ?? "Sessão"}`;
+    return {
+      label: timer.running ? base : `${base} · Pausado`,
+      accent: "mint",
+    };
+  }
+  if (timer.modality === "jiujitsu") {
+    const base = `Jiu-Jitsu · ${timer.bjjStyle === "nogi" ? "No-Gi" : "Gi"}`;
+    return {
+      label: timer.running ? base : `${base} · Pausado`,
+      accent: "amber",
+    };
+  }
+  const base = "Musculação";
+  return {
+    label: timer.running ? base : `${base} · Pausado`,
+    accent: "mint",
+  };
 }
 
 export default function HojePage() {
@@ -67,9 +119,28 @@ export default function HojePage() {
   const [workoutOpen, setWorkoutOpen] = useState(false);
   const [selectedWorkoutDay, setSelectedWorkoutDay] =
     useState<WorkoutRoutineDay | null>(null);
+  const [selectedModality, setSelectedModality] =
+    useState<WorkoutModality>("strength");
+  const [selectedCardioActivity, setSelectedCardioActivity] = useState<
+    string | undefined
+  >(undefined);
+  const [selectedBjjStyle, setSelectedBjjStyle] = useState<
+    "gi" | "nogi" | undefined
+  >(undefined);
+  const [workoutEntryMode, setWorkoutEntryMode] = useState<"live" | "quick">(
+    "live"
+  );
+  const [workoutQuickMinutes, setWorkoutQuickMinutes] = useState<
+    number | undefined
+  >(undefined);
   const [previousByExercise, setPreviousByExercise] = useState<
     Record<string, PreviousExerciseSet[]>
   >({});
+
+  // Persisted Dynamic Island timer pill state (Cardio / Jiu-Jitsu live clock)
+  const [persistedTimer, setPersistedTimer] =
+    useState<PersistedActiveTimerState | null>(null);
+  const [timerNowMs, setTimerNowMs] = useState<number>(() => Date.now());
 
   const loadToday = useCallback(async () => {
     try {
@@ -100,6 +171,56 @@ export default function HojePage() {
   useEffect(() => {
     void loadToday();
   }, [loadToday]);
+
+  useEffect(() => {
+    const syncTimer = () => {
+      setPersistedTimer(readPersistedActiveTimer());
+      setTimerNowMs(Date.now());
+    };
+    syncTimer();
+
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") {
+        syncTimer();
+      }
+    };
+
+    window.addEventListener(ACTIVE_TIMER_SYNC_EVENT, syncTimer);
+    window.addEventListener("storage", syncTimer);
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      window.removeEventListener(ACTIVE_TIMER_SYNC_EVENT, syncTimer);
+      window.removeEventListener("storage", syncTimer);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (workoutOpen) return;
+    setPersistedTimer(readPersistedActiveTimer());
+    setTimerNowMs(Date.now());
+  }, [workoutOpen]);
+
+  useEffect(() => {
+    if (!persistedTimer?.running || workoutOpen) return;
+    setTimerNowMs(Date.now());
+    const id = window.setInterval(() => {
+      setTimerNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [persistedTimer?.running, workoutOpen]);
+
+  const activeIslandClock = useMemo(() => {
+    if (!persistedTimer) return null;
+    const view = computeTimerClockView(persistedTimer, timerNowMs);
+    if (!persistedTimer.running && view.elapsedSeconds <= 0) return null;
+    return view;
+  }, [persistedTimer, timerNowMs]);
+
+  const islandPillMeta = useMemo(
+    () => (persistedTimer ? getTimerPillMeta(persistedTimer) : null),
+    [persistedTimer]
+  );
 
   const handleAddWater = async (amountMl: number) => {
     if (!data || waterPending) return;
@@ -277,10 +398,27 @@ export default function HojePage() {
     }
   };
 
-  const handleOpenWorkout = async (day: WorkoutRoutineDay | null) => {
+  const handleOpenWorkout = async (
+    day: WorkoutRoutineDay | null,
+    modality: WorkoutModality = "strength",
+    options?: {
+      entryMode?: "live" | "quick";
+      quickMinutes?: number;
+      cardioActivityId?: string;
+      bjjStyle?: "gi" | "nogi";
+    }
+  ) => {
     triggerHaptic("light");
-    setSelectedWorkoutDay(day);
+    const entryMode = options?.entryMode ?? "live";
+    setWorkoutEntryMode(entryMode);
+    setWorkoutQuickMinutes(options?.quickMinutes);
+    setSelectedCardioActivity(options?.cardioActivityId);
+    setSelectedBjjStyle(options?.bjjStyle);
+    setSelectedModality(modality);
+    setSelectedWorkoutDay(modality === "strength" ? day : null);
     setWorkoutOpen(true);
+
+    if (modality !== "strength") return;
 
     try {
       const res = await fetch("/api/workouts/sessions?limit=5", {
@@ -438,7 +576,11 @@ export default function HojePage() {
       : 0;
 
   const firstScheduledDay = data.workout.scheduledDays[0] ?? null;
-  const finishedToday = data.workout.finishedSessionsToday[0] ?? null;
+  const finishedSessions = data.workout.finishedSessionsToday;
+  const finishedCount = finishedSessions.length;
+  const partnerWorkoutsToday = data.workout.partnerWorkoutsToday ?? 0;
+  const partnerFirstName =
+    data.streak.partner?.displayName.split(" ")[0] ?? null;
 
   const revealMotion = (index: number) =>
     prefersReducedMotion
@@ -462,6 +604,34 @@ export default function HojePage() {
       />
 
       <div className="space-y-4 px-4 pt-2">
+        <AnimatePresence initial={false}>
+          {!workoutOpen &&
+            persistedTimer &&
+            activeIslandClock &&
+            islandPillMeta && (
+              <DynamicIslandTimerPill
+                key="hoje-dynamic-island-timer"
+                label={islandPillMeta.label}
+                displaySeconds={activeIslandClock.displaySeconds}
+                running={persistedTimer.running}
+                accent={islandPillMeta.accent}
+                onResume={() => {
+                  void handleOpenWorkout(null, persistedTimer.modality, {
+                    entryMode: "live",
+                    cardioActivityId:
+                      persistedTimer.modality === "cardio"
+                        ? persistedTimer.cardioActivityId
+                        : undefined,
+                    bjjStyle:
+                      persistedTimer.modality === "jiujitsu"
+                        ? persistedTimer.bjjStyle
+                        : undefined,
+                  });
+                }}
+              />
+            )}
+        </AnimatePresence>
+
         {errorBanner && (
           <div
             role="alert"
@@ -486,9 +656,11 @@ export default function HojePage() {
               requiredSlots: data.diet.requiredSlotsForCompletion,
               hasScheduledWorkoutToday: data.workout.hasScheduledWorkoutToday,
               workoutDone:
-                Boolean(finishedToday) || data.completion.workoutCompleted,
+                finishedCount > 0 || data.completion.workoutCompleted,
               workoutLabel:
-                finishedToday?.title ?? firstScheduledDay?.label ?? null,
+                finishedSessions[0]?.title ?? firstScheduledDay?.label ?? null,
+              workoutsCountToday: finishedCount,
+              partnerWorkoutsToday,
               waterMl: data.water.totalMl,
               waterGoalMl: data.water.goalMl,
             }}
@@ -741,43 +913,123 @@ export default function HojePage() {
           <section aria-label="Treino do dia">
             <GroupedSection
               title="Treino de hoje"
-              rightLabel={data.workout.routineName ?? undefined}
+              rightLabel={
+                finishedCount > 0 ? (
+                  <span className="font-lcd inline-flex items-center gap-1 rounded-full bg-[var(--status-success-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--status-success)]">
+                    {finishedCount === 1
+                      ? "1 pago"
+                      : `${finishedCount} treinos hoje`}
+                  </span>
+                ) : (
+                  (data.workout.routineName ?? undefined)
+                )
+              }
             >
-              {finishedToday ? (
+              {finishedCount > 0 ? (
                 <div className="space-y-3 p-4">
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-2.5">
-                      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--status-success-soft)] text-[var(--status-success)]">
-                        <AppIcon name="checkCircle" filled size={20} />
+                  {partnerWorkoutsToday > 0 && partnerFirstName && (
+                    <div className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-3)] px-3 py-1 text-[11px] font-semibold text-[var(--text-secondary)]">
+                      <AppIcon
+                        name="flame"
+                        size={12}
+                        className="text-[var(--accent-peach)]"
+                      />
+                      <span className="font-lcd">
+                        {partnerFirstName}: {partnerWorkoutsToday} ·{" "}
+                        {finishedCount + partnerWorkoutsToday} juntos hoje
                       </span>
-                      <div>
-                        <p className="text-[15px] font-bold text-[var(--text-primary)]">
-                          {finishedToday.title}
-                        </p>
-                        <p className="font-lcd text-[12px] text-[var(--text-secondary)]">
-                          {finishedToday.totalVolumeKg.toFixed(0)} kg ·{" "}
-                          {finishedToday.durationSeconds
-                            ? `${Math.max(1, Math.round(finishedToday.durationSeconds / 60))} min`
-                            : "Concluído"}
-                        </p>
-                      </div>
                     </div>
-                    <span className="rounded-full bg-[var(--status-success-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--status-success)]">
-                      Pago
-                    </span>
+                  )}
+
+                  <div className="space-y-2.5">
+                    {finishedSessions.map((session) => {
+                      const mod = normalizeWorkoutModality(session.modality);
+                      const summary = formatWorkoutSessionSummary(session);
+                      return (
+                        <div
+                          key={session.id}
+                          className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-1)]/65 px-3 py-2.5"
+                        >
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <span
+                              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${MODALITY_BADGE_CLASSES[mod]}`}
+                            >
+                              <AppIcon name={MODALITY_ICONS[mod]} size={18} />
+                            </span>
+                            <div className="min-w-0">
+                              <p className="truncate text-[14px] font-bold text-[var(--text-primary)]">
+                                {session.title}
+                              </p>
+                              <p className="font-lcd truncate text-[12px] text-[var(--text-secondary)]">
+                                {summary.primaryMetric} ·{" "}
+                                {summary.secondaryMetric}
+                              </p>
+                            </div>
+                          </div>
+                          <span className="shrink-0 rounded-full bg-[var(--status-success-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--status-success)]">
+                            Pago
+                          </span>
+                        </div>
+                      );
+                    })}
                   </div>
 
-                  <button
+                  <div className="grid grid-cols-3 gap-2 pt-0.5">
+                    {(["strength", "cardio", "jiujitsu"] as const).map(
+                      (mod) => (
+                        <motion.button
+                          key={mod}
+                          type="button"
+                          whileTap={
+                            prefersReducedMotion ? undefined : { scale: 0.96 }
+                          }
+                          onClick={() => void handleOpenWorkout(null, mod)}
+                          className="pressable-touch flex min-h-[44px] cursor-pointer items-center justify-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-3)] px-2.5 text-[12px] font-semibold text-[var(--text-primary)]"
+                        >
+                          <AppIcon name={MODALITY_ICONS[mod]} size={14} />
+                          <span className="truncate">
+                            + {getModalityLabel(mod)}
+                          </span>
+                        </motion.button>
+                      )
+                    )}
+                  </div>
+
+                  <motion.button
                     type="button"
-                    onClick={() => void handleOpenWorkout(null)}
-                    className="pressable-touch flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-3)] px-4 text-[13px] font-semibold text-[var(--text-primary)]"
+                    whileTap={
+                      prefersReducedMotion ? undefined : { scale: 0.97 }
+                    }
+                    onClick={() =>
+                      void handleOpenWorkout(null, "jiujitsu", {
+                        entryMode: "quick",
+                        quickMinutes: 60,
+                      })
+                    }
+                    className="pressable-touch flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-2)] px-3.5 text-[12px] font-semibold text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
                   >
-                    <AppIcon name="dumbbell" size={15} />
-                    <span>Iniciar Treino Livre extra</span>
-                  </button>
+                    <AppIcon name="timer" size={14} />
+                    <span>Já treinei · Esqueci de ligar</span>
+                  </motion.button>
                 </div>
               ) : firstScheduledDay ? (
                 <div className="space-y-3 p-4">
+                  {partnerWorkoutsToday > 0 && partnerFirstName && (
+                    <div className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-3)] px-3 py-1 text-[11px] font-semibold text-[var(--text-secondary)]">
+                      <AppIcon
+                        name="flame"
+                        size={12}
+                        className="text-[var(--accent-peach)]"
+                      />
+                      <span className="font-lcd">
+                        {partnerFirstName}: {partnerWorkoutsToday}{" "}
+                        {partnerWorkoutsToday === 1
+                          ? "treino hoje"
+                          : "treinos hoje"}
+                      </span>
+                    </div>
+                  )}
+
                   <div className="flex items-start justify-between gap-3">
                     <div>
                       <h3 className="text-[17px] font-bold text-[var(--text-primary)]">
@@ -806,17 +1058,80 @@ export default function HojePage() {
                     </div>
                   )}
 
-                  <button
+                  <motion.button
                     type="button"
-                    onClick={() => void handleOpenWorkout(firstScheduledDay)}
+                    whileTap={
+                      prefersReducedMotion ? undefined : { scale: 0.97 }
+                    }
+                    onClick={() =>
+                      void handleOpenWorkout(firstScheduledDay, "strength")
+                    }
                     className="opal-bottom-lit-pill pressable-touch flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 rounded-full px-5 text-[15px] font-semibold"
                   >
                     <AppIcon name="dumbbell" size={17} />
                     <span>Iniciar treino de hoje</span>
-                  </button>
+                  </motion.button>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <motion.button
+                      type="button"
+                      whileTap={
+                        prefersReducedMotion ? undefined : { scale: 0.96 }
+                      }
+                      onClick={() => void handleOpenWorkout(null, "cardio")}
+                      className="pressable-touch flex min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-3)] px-3 text-[13px] font-semibold text-[var(--text-primary)]"
+                    >
+                      <AppIcon name="activity" size={15} />
+                      <span>Cardio</span>
+                    </motion.button>
+                    <motion.button
+                      type="button"
+                      whileTap={
+                        prefersReducedMotion ? undefined : { scale: 0.96 }
+                      }
+                      onClick={() => void handleOpenWorkout(null, "jiujitsu")}
+                      className="pressable-touch flex min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-3)] px-3 text-[13px] font-semibold text-[var(--text-primary)]"
+                    >
+                      <AppIcon name="kimono" size={15} />
+                      <span>Jiu-Jitsu</span>
+                    </motion.button>
+                  </div>
+
+                  <motion.button
+                    type="button"
+                    whileTap={
+                      prefersReducedMotion ? undefined : { scale: 0.97 }
+                    }
+                    onClick={() =>
+                      void handleOpenWorkout(null, "jiujitsu", {
+                        entryMode: "quick",
+                        quickMinutes: 60,
+                      })
+                    }
+                    className="pressable-touch flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-2)] px-3.5 text-[12px] font-semibold text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
+                  >
+                    <AppIcon name="timer" size={14} />
+                    <span>Já treinei · Esqueci de ligar</span>
+                  </motion.button>
                 </div>
               ) : (
                 <div className="space-y-3 p-4">
+                  {partnerWorkoutsToday > 0 && partnerFirstName && (
+                    <div className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-3)] px-3 py-1 text-[11px] font-semibold text-[var(--text-secondary)]">
+                      <AppIcon
+                        name="flame"
+                        size={12}
+                        className="text-[var(--accent-peach)]"
+                      />
+                      <span className="font-lcd">
+                        {partnerFirstName}: {partnerWorkoutsToday}{" "}
+                        {partnerWorkoutsToday === 1
+                          ? "treino hoje"
+                          : "treinos hoje"}
+                      </span>
+                    </div>
+                  )}
+
                   <div className="flex items-center gap-3">
                     <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--surface-3)] text-[var(--text-secondary)]">
                       <AppIcon name="calendar" size={18} />
@@ -830,14 +1145,59 @@ export default function HojePage() {
                       </p>
                     </div>
                   </div>
-                  <button
+                  <motion.button
                     type="button"
-                    onClick={() => void handleOpenWorkout(null)}
+                    whileTap={
+                      prefersReducedMotion ? undefined : { scale: 0.97 }
+                    }
+                    onClick={() => void handleOpenWorkout(null, "strength")}
                     className="pressable-touch flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-3)] px-4 text-[13px] font-semibold text-[var(--text-primary)]"
                   >
                     <AppIcon name="dumbbell" size={15} />
                     <span>Iniciar Treino Livre</span>
-                  </button>
+                  </motion.button>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <motion.button
+                      type="button"
+                      whileTap={
+                        prefersReducedMotion ? undefined : { scale: 0.96 }
+                      }
+                      onClick={() => void handleOpenWorkout(null, "cardio")}
+                      className="pressable-touch flex min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-3)] px-3 text-[13px] font-semibold text-[var(--text-primary)]"
+                    >
+                      <AppIcon name="activity" size={15} />
+                      <span>Cardio</span>
+                    </motion.button>
+                    <motion.button
+                      type="button"
+                      whileTap={
+                        prefersReducedMotion ? undefined : { scale: 0.96 }
+                      }
+                      onClick={() => void handleOpenWorkout(null, "jiujitsu")}
+                      className="pressable-touch flex min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-3)] px-3 text-[13px] font-semibold text-[var(--text-primary)]"
+                    >
+                      <AppIcon name="kimono" size={15} />
+                      <span>Jiu-Jitsu</span>
+                    </motion.button>
+                  </div>
+
+                  <motion.button
+                    type="button"
+                    whileTap={
+                      prefersReducedMotion ? undefined : { scale: 0.97 }
+                    }
+                    onClick={() =>
+                      void handleOpenWorkout(null, "jiujitsu", {
+                        entryMode: "quick",
+                        quickMinutes: 60,
+                      })
+                    }
+                    className="pressable-touch flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-2)] px-3.5 text-[12px] font-semibold text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
+                  >
+                    <AppIcon name="timer" size={14} />
+                    <span>Já treinei · Esqueci de ligar</span>
+                  </motion.button>
                 </div>
               )}
             </GroupedSection>
@@ -1025,6 +1385,11 @@ export default function HojePage() {
         onClose={() => setWorkoutOpen(false)}
         day={selectedWorkoutDay}
         paired={data.paired}
+        initialModality={selectedModality}
+        initialCardioActivity={selectedCardioActivity}
+        initialJiuJitsuStyle={selectedBjjStyle}
+        initialEntryMode={workoutEntryMode}
+        initialQuickMinutes={workoutQuickMinutes}
         previousByExercise={previousByExercise}
         onSaved={() => {
           void loadToday();

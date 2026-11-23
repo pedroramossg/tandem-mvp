@@ -34,6 +34,8 @@ export interface StreakTodaySummary {
   hasScheduledWorkoutToday?: boolean;
   workoutDone: boolean;
   workoutLabel: string | null;
+  workoutsCountToday?: number;
+  partnerWorkoutsToday?: number;
   waterMl: number;
   waterGoalMl: number;
 }
@@ -170,6 +172,8 @@ export function StreakDuelWidget({
     todaySummary?.hasScheduledWorkoutToday ?? false;
   const waterMl = todaySummary?.waterMl ?? 0;
   const workoutDone = todaySummary?.workoutDone ?? false;
+  const workoutsCountToday = todaySummary?.workoutsCountToday ?? 0;
+  const partnerWorkoutsToday = todaySummary?.partnerWorkoutsToday ?? 0;
 
   const clearCheerTimer = useCallback(() => {
     if (cheerTimerRef.current !== null) {
@@ -532,6 +536,29 @@ export function StreakDuelWidget({
               </Link>
             )}
           </div>
+
+          {(workoutsCountToday > 0 || (partner && partnerWorkoutsToday > 0)) && (
+            <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-[var(--border-hairline)] pt-2 text-[11px] font-medium text-[var(--text-secondary)]">
+              <AppIcon
+                name="dumbbell"
+                size={12}
+                className="text-[var(--accent-mint-text)]"
+              />
+              {workoutsCountToday > 0 && (
+                <span className="font-lcd font-semibold text-[var(--text-primary)]">
+                  {workoutsCountToday}{" "}
+                  {workoutsCountToday === 1 ? "treino hoje" : "treinos hoje"}
+                </span>
+              )}
+              {partner && partnerWorkoutsToday > 0 && (
+                <span>
+                  {workoutsCountToday > 0 ? "· " : ""}
+                  {partner.displayName.split(" ")[0]}: {partnerWorkoutsToday}{" "}
+                  {partnerWorkoutsToday === 1 ? "treino" : "treinos"}
+                </span>
+              )}
+            </div>
+          )}
         </div>
 
         {!partner && (
@@ -1075,7 +1102,9 @@ export function StreakDuelWidget({
                         <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--accent-mint-soft)] text-[var(--accent-mint-text)]">
                           <AppIcon
                             name={
-                              hasScheduledWorkoutToday ? "dumbbell" : "utensils"
+                              hasScheduledWorkoutToday || workoutsCountToday > 0
+                                ? "dumbbell"
+                                : "utensils"
                             }
                             size={17}
                           />
@@ -1099,7 +1128,9 @@ export function StreakDuelWidget({
                           />
                         </div>
                         <p className="font-lcd truncate text-[11px] text-[var(--text-secondary)]">
-                          {waterMl}ml água
+                          {workoutsCountToday > 0
+                            ? `${waterMl}ml · ${workoutsCountToday} ${workoutsCountToday === 1 ? "treino" : "treinos"}`
+                            : `${waterMl}ml água`}
                         </p>
                       </div>
                     </motion.div>
@@ -1120,6 +1151,17 @@ export function StreakDuelWidget({
                             ? "Feche 80% das refeições e o treino do dia"
                             : "Dia de descanso · feche 80% das refeições"}
                         </p>
+                        {(workoutsCountToday > 0 ||
+                          (partner && partnerWorkoutsToday > 0)) && (
+                          <p className="font-lcd mt-1 text-[11px] font-medium text-[var(--accent-mint-text)]">
+                            {workoutsCountToday > 0
+                              ? `${workoutsCountToday} ${workoutsCountToday === 1 ? "treino hoje" : "treinos hoje"}`
+                              : "0 treinos hoje"}
+                            {partner && partnerWorkoutsToday > 0
+                              ? ` · ${partner.displayName.split(" ")[0]}: ${partnerWorkoutsToday}`
+                              : ""}
+                          </p>
+                        )}
                       </div>
                       <span className="font-lcd rounded-full bg-[var(--surface-3)] px-2.5 py-1 text-[12px] font-semibold text-[var(--text-primary)]">
                         {dailyMissionProgressPct}%

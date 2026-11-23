@@ -16,6 +16,7 @@ import { SkeletonCard } from "@/components/ui/Skeleton";
 import { SpringSheet } from "@/components/ui/SpringSheet";
 import { StickyHeader } from "@/components/ui/StickyHeader";
 import { ActiveWorkoutSheet } from "@/components/workout/ActiveWorkoutSheet";
+import { DynamicIslandTimerPill } from "@/components/workout/LiveActivityTimerCard";
 import {
   parsedWorkoutRoutineSchema,
   type ParsedWorkoutRoutine,
@@ -26,8 +27,28 @@ import {
   showApolloThinking,
 } from "@/lib/feedback-hud";
 import { triggerHaptic } from "@/lib/haptics";
+import {
+  ACTIVE_TIMER_SYNC_EVENT,
+  computeTimerClockView,
+  readPersistedActiveTimer,
+  type PersistedActiveTimerState,
+} from "@/lib/workouts/active-timer-storage";
+import {
+  CARDIO_ACTIVITIES,
+  CARDIO_HEART_ZONES,
+  JIUJITSU_SESSION_TYPES,
+  WORKOUT_MODALITIES,
+  formatPaceMinPerKm,
+  formatWorkoutSessionSummary,
+  getModalityLabel,
+  normalizeWorkoutModality,
+  parseSessionDetails,
+} from "@/lib/workouts/modalities";
 import type {
+  CardioWorkoutDetails,
+  JiuJitsuWorkoutDetails,
   PreviousExerciseSet,
+  WorkoutModality,
   WorkoutRoutineDay,
   WorkoutRoutineResponse,
   WorkoutSessionRecord,
@@ -585,6 +606,116 @@ Sexta: Full Body C
   },
 ];
 
+const MODALITY_ICONS: Record<WorkoutModality, AppIconName> = {
+  strength: "dumbbell",
+  cardio: "activity",
+  jiujitsu: "kimono",
+};
+
+const MODALITY_BADGE_CLASSES: Record<WorkoutModality, string> = {
+  strength: "bg-[var(--accent-mint-soft)] text-[var(--accent-mint-text)]",
+  cardio: "bg-[var(--accent-lime-soft)] text-[var(--accent-lime)]",
+  jiujitsu: "bg-[var(--accent-peach-soft)] text-[var(--accent-peach)]",
+};
+
+const CARDIO_QUICK_PRESETS: ReadonlyArray<{
+  id: string;
+  title: string;
+  subtitle: string;
+  activityId: string;
+}> = [
+  {
+    id: "corrida-5k",
+    title: "Corrida 5 km",
+    subtitle: "Pace leve a moderado · Z3",
+    activityId: "corrida",
+  },
+  {
+    id: "escada-30",
+    title: "Escada 30 min",
+    subtitle: "Ritmo contínuo · Alto gasto",
+    activityId: "escada",
+  },
+  {
+    id: "bike-z2",
+    title: "Bike Zona 2",
+    subtitle: "Base aeróbica · 35–45 min",
+    activityId: "bike",
+  },
+  {
+    id: "hiit-remo",
+    title: "HIIT / Remo 20 min",
+    subtitle: "Tiros curtos · Z4–Z5",
+    activityId: "hiit",
+  },
+];
+
+const BJJ_ROUND_PRESETS: ReadonlyArray<{
+  id: string;
+  label: string;
+  rounds: number;
+  roundMinutes: number;
+  sessionType?: JiuJitsuWorkoutDetails["sessionType"];
+}> = [
+  { id: "5x5", label: "5×5 min", rounds: 5, roundMinutes: 5 },
+  { id: "6x5", label: "6×5 min", rounds: 6, roundMinutes: 5 },
+  { id: "3x6", label: "3×6 min", rounds: 3, roundMinutes: 6 },
+  {
+    id: "drills",
+    label: "Drills",
+    rounds: 4,
+    roundMinutes: 5,
+    sessionType: "drills",
+  },
+];
+
+const BJJ_QUICK_PRESETS: ReadonlyArray<{
+  id: string;
+  title: string;
+  subtitle: string;
+  style: "gi" | "nogi";
+  sessionType: NonNullable<JiuJitsuWorkoutDetails["sessionType"]>;
+  rounds: number;
+  roundMinutes: number;
+}> = [
+  {
+    id: "gi-tech-spar",
+    title: "Gi · Técnica + Rola",
+    subtitle: "Kimono · 5 rounds de 5 min",
+    style: "gi",
+    sessionType: "technique_spar",
+    rounds: 5,
+    roundMinutes: 5,
+  },
+  {
+    id: "nogi-spar",
+    title: "No-Gi · Sparring",
+    subtitle: "Sem kimono · 6 rounds de 5 min",
+    style: "nogi",
+    sessionType: "sparring",
+    rounds: 6,
+    roundMinutes: 5,
+  },
+  {
+    id: "open-mat",
+    title: "Open Mat",
+    subtitle: "Rolas livres · 6 rounds de 6 min",
+    style: "gi",
+    sessionType: "open_mat",
+    rounds: 6,
+    roundMinutes: 6,
+  },
+  {
+    id: "drills-bjj",
+    title: "Drills",
+    subtitle: "Repetições técnicas · 4 blocos",
+    style: "gi",
+    sessionType: "drills",
+    rounds: 4,
+    roundMinutes: 5,
+  },
+];
+
 function formatSessionDate(iso: string): string {
   try {
     return new Intl.DateTimeFormat("pt-BR", {
@@ -596,6 +727,32 @@ function formatSessionDate(iso: string): string {
   } catch {
     return iso;
   }
+}
+
+function getTimerPillMeta(timer: PersistedActiveTimerState): {
+  label: string;
+  accent: "mint" | "amber";
+} {
+  if (timer.modality === "cardio") {
+    const act = CARDIO_ACTIVITIES.find((a) => a.id === timer.cardioActivityId);
+    const base = `Cardio · ${act?.label ?? "Sessão"}`;
+    return {
+      label: timer.running ? base : `${base} · Pausado`,
+      accent: "mint",
+    };
+  }
+  if (timer.modality === "jiujitsu") {
+    const base = `Jiu-Jitsu · ${timer.bjjStyle === "nogi" ? "No-Gi" : "Gi"}`;
+    return {
+      label: timer.running ? base : `${base} · Pausado`,
+      accent: "amber",
+    };
+  }
+  const base = "Musculação";
+  return {
+    label: timer.running ? base : `${base} · Pausado`,
+    accent: "mint",
+  };
 }
 
 export default function TreinoPage() {
@@ -616,9 +773,40 @@ export default function TreinoPage() {
     {}
   );
 
+  // Active workout modality switcher & launcher state
+  const [selectedModality, setSelectedModality] =
+    useState<WorkoutModality>("strength");
+  const [selectedCardioActivity, setSelectedCardioActivity] =
+    useState<string>("corrida");
+  const [bjjStyle, setBjjStyle] = useState<"gi" | "nogi">("gi");
+  const [bjjType, setBjjType] = useState<
+    NonNullable<JiuJitsuWorkoutDetails["sessionType"]>
+  >("technique_spar");
+  const [bjjRounds, setBjjRounds] = useState<number>(5);
+  const [bjjRoundMinutes, setBjjRoundMinutes] = useState<number>(5);
+
   // Active workout sheet
   const [activeSheetOpen, setActiveSheetOpen] = useState(false);
   const [activeDay, setActiveDay] = useState<WorkoutRoutineDay | null>(null);
+  const [sheetModality, setSheetModality] =
+    useState<WorkoutModality>("strength");
+  const [sheetCardioActivity, setSheetCardioActivity] =
+    useState<string>("corrida");
+  const [sheetBjjStyle, setSheetBjjStyle] = useState<"gi" | "nogi">("gi");
+  const [sheetBjjType, setSheetBjjType] = useState<
+    NonNullable<JiuJitsuWorkoutDetails["sessionType"]>
+  >("technique_spar");
+  const [sheetBjjRounds, setSheetBjjRounds] = useState<number>(5);
+  const [sheetBjjRoundMinutes, setSheetBjjRoundMinutes] = useState<number>(5);
+  const [sheetEntryMode, setSheetEntryMode] = useState<"live" | "quick">("live");
+  const [sheetQuickMinutes, setSheetQuickMinutes] = useState<
+    number | undefined
+  >(undefined);
+
+  // Persisted Dynamic Island timer pill state (Cardio / Jiu-Jitsu live clock)
+  const [persistedTimer, setPersistedTimer] =
+    useState<PersistedActiveTimerState | null>(null);
+  const [timerNowMs, setTimerNowMs] = useState<number>(() => Date.now());
 
   // Past session detail sheet
   const [detailSession, setDetailSession] =
@@ -676,6 +864,56 @@ export default function TreinoPage() {
     };
   }, [loadWorkoutData]);
 
+  useEffect(() => {
+    const syncTimer = () => {
+      setPersistedTimer(readPersistedActiveTimer());
+      setTimerNowMs(Date.now());
+    };
+    syncTimer();
+
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") {
+        syncTimer();
+      }
+    };
+
+    window.addEventListener(ACTIVE_TIMER_SYNC_EVENT, syncTimer);
+    window.addEventListener("storage", syncTimer);
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      window.removeEventListener(ACTIVE_TIMER_SYNC_EVENT, syncTimer);
+      window.removeEventListener("storage", syncTimer);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (activeSheetOpen) return;
+    setPersistedTimer(readPersistedActiveTimer());
+    setTimerNowMs(Date.now());
+  }, [activeSheetOpen]);
+
+  useEffect(() => {
+    if (!persistedTimer?.running || activeSheetOpen) return;
+    setTimerNowMs(Date.now());
+    const id = window.setInterval(() => {
+      setTimerNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [persistedTimer?.running, activeSheetOpen]);
+
+  const activeIslandClock = useMemo(() => {
+    if (!persistedTimer) return null;
+    const view = computeTimerClockView(persistedTimer, timerNowMs);
+    if (!persistedTimer.running && view.elapsedSeconds <= 0) return null;
+    return view;
+  }, [persistedTimer, timerNowMs]);
+
+  const islandPillMeta = useMemo(
+    () => (persistedTimer ? getTimerPillMeta(persistedTimer) : null),
+    [persistedTimer]
+  );
+
   const lastVolumeByDayId = useMemo(() => {
     const map = new Map<string, number>();
     for (const session of sessions) {
@@ -688,7 +926,67 @@ export default function TreinoPage() {
 
   const startWorkoutDay = (day: WorkoutRoutineDay | null) => {
     triggerHaptic("light");
+    setSheetEntryMode("live");
+    setSheetQuickMinutes(undefined);
+    setSheetModality("strength");
     setActiveDay(day);
+    setActiveSheetOpen(true);
+  };
+
+  const startCardioWorkout = (activityId: string) => {
+    triggerHaptic("light");
+    setSelectedCardioActivity(activityId);
+    setSheetEntryMode("live");
+    setSheetQuickMinutes(undefined);
+    setSheetModality("cardio");
+    setSheetCardioActivity(activityId);
+    setActiveDay(null);
+    setActiveSheetOpen(true);
+  };
+
+  const startJiuJitsuWorkout = (config?: {
+    style?: "gi" | "nogi";
+    sessionType?: NonNullable<JiuJitsuWorkoutDetails["sessionType"]>;
+    rounds?: number;
+    roundMinutes?: number;
+  }) => {
+    triggerHaptic("light");
+    const nextStyle = config?.style ?? bjjStyle;
+    const nextType = config?.sessionType ?? bjjType;
+    const nextRounds = config?.rounds ?? bjjRounds;
+    const nextRoundMinutes = config?.roundMinutes ?? bjjRoundMinutes;
+    setBjjStyle(nextStyle);
+    setBjjType(nextType);
+    setBjjRounds(nextRounds);
+    setBjjRoundMinutes(nextRoundMinutes);
+    setSheetEntryMode("live");
+    setSheetQuickMinutes(undefined);
+    setSheetModality("jiujitsu");
+    setSheetBjjStyle(nextStyle);
+    setSheetBjjType(nextType);
+    setSheetBjjRounds(nextRounds);
+    setSheetBjjRoundMinutes(nextRoundMinutes);
+    setActiveDay(null);
+    setActiveSheetOpen(true);
+  };
+
+  const startQuickWorkout = (
+    modality: WorkoutModality,
+    quickMinutes: number
+  ) => {
+    triggerHaptic("light");
+    setSheetEntryMode("quick");
+    setSheetQuickMinutes(quickMinutes);
+    setSheetModality(modality);
+    if (modality === "cardio") {
+      setSheetCardioActivity(selectedCardioActivity);
+    } else if (modality === "jiujitsu") {
+      setSheetBjjStyle(bjjStyle);
+      setSheetBjjType(bjjType);
+      setSheetBjjRounds(bjjRounds);
+      setSheetBjjRoundMinutes(bjjRoundMinutes);
+    }
+    setActiveDay(null);
     setActiveSheetOpen(true);
   };
 
@@ -841,6 +1139,33 @@ export default function TreinoPage() {
       />
 
       <div className="space-y-5 px-4 pt-2">
+        <AnimatePresence initial={false}>
+          {!activeSheetOpen &&
+            persistedTimer &&
+            activeIslandClock &&
+            islandPillMeta && (
+              <DynamicIslandTimerPill
+                key="treino-dynamic-island-timer"
+                label={islandPillMeta.label}
+                displaySeconds={activeIslandClock.displaySeconds}
+                running={persistedTimer.running}
+                accent={islandPillMeta.accent}
+                onResume={() => {
+                  setSheetEntryMode("live");
+                  setSheetQuickMinutes(undefined);
+                  setSheetModality(persistedTimer.modality);
+                  if (persistedTimer.modality === "cardio") {
+                    setSheetCardioActivity(persistedTimer.cardioActivityId);
+                  } else if (persistedTimer.modality === "jiujitsu") {
+                    setSheetBjjStyle(persistedTimer.bjjStyle);
+                  }
+                  setActiveDay(null);
+                  setActiveSheetOpen(true);
+                }}
+              />
+            )}
+        </AnimatePresence>
+
         {errorBanner && (
           <div
             role="alert"
@@ -850,13 +1175,77 @@ export default function TreinoPage() {
           </div>
         )}
 
-        {loading && !routineData ? (
-          <div className="space-y-4">
-            <SkeletonCard />
-            <SkeletonCard />
-            <SkeletonCard />
-          </div>
-        ) : !hasRoutineDays ? (
+        {/* 3-Way Animated Modality Switcher */}
+        <div
+          role="tablist"
+          aria-label="Modalidade de treino"
+          className="grid grid-cols-3 gap-1 rounded-[20px] border border-[var(--border-hairline)] bg-[var(--surface-2)] p-1"
+        >
+          {WORKOUT_MODALITIES.map((mod) => {
+            const active = selectedModality === mod.id;
+            return (
+              <button
+                key={mod.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => {
+                  if (selectedModality !== mod.id) {
+                    triggerHaptic("light");
+                    setSelectedModality(mod.id);
+                  }
+                }}
+                className={`pressable-touch relative flex min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-[16px] px-2 text-[13px] font-semibold transition-colors ${
+                  active
+                    ? "text-[var(--accent-solid-fg)]"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {active && (
+                  <motion.span
+                    layoutId="treino-modality-pill"
+                    transition={
+                      prefersReducedMotion
+                        ? { duration: 0 }
+                        : { type: "spring", stiffness: 420, damping: 32 }
+                    }
+                    className="absolute inset-0 rounded-[16px] bg-[var(--accent-solid-bg)] shadow-sm"
+                  />
+                )}
+                <span className="relative z-10 inline-flex items-center gap-1.5">
+                  <AppIcon name={MODALITY_ICONS[mod.id]} size={15} />
+                  <span className="truncate">{mod.shortLabel}</span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        <AnimatePresence mode="wait" initial={false}>
+          {selectedModality === "strength" && (
+            <motion.div
+              key="modality-strength"
+              initial={
+                prefersReducedMotion ? false : { opacity: 0, y: 8 }
+              }
+              animate={{ opacity: 1, y: 0 }}
+              exit={
+                prefersReducedMotion ? undefined : { opacity: 0, y: -6 }
+              }
+              transition={
+                prefersReducedMotion
+                  ? { duration: 0 }
+                  : { duration: 0.2, ease: [0.22, 1, 0.36, 1] }
+              }
+              className="space-y-5"
+            >
+              {loading && !routineData ? (
+                <div className="space-y-4">
+                  <SkeletonCard />
+                  <SkeletonCard />
+                  <SkeletonCard />
+                </div>
+              ) : !hasRoutineDays ? (
           <>
             {/* Intuitive Unregistered Workout Quick-Start Hub */}
             <motion.section
@@ -895,16 +1284,32 @@ export default function TreinoPage() {
                   <span>Colar minha ficha com IA</span>
                 </motion.button>
 
-                {/* Action 3: Start Free Workout now */}
-                <motion.button
-                  type="button"
-                  whileTap={prefersReducedMotion ? undefined : { scale: 0.98 }}
-                  onClick={() => startWorkoutDay(null)}
-                  className="pressable-touch flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 rounded-full border border-[var(--border-hairline-strong)] bg-[var(--surface-3)] px-5 text-[14px] font-semibold text-[var(--text-primary)]"
-                >
-                  <AppIcon name="plus" size={17} />
-                  <span>Iniciar Treino Livre agora</span>
-                </motion.button>
+                {/* Action 3: Start Free Workout now + Quick Forgotten-Timer Log */}
+                <div className="flex flex-wrap gap-2">
+                  <motion.button
+                    type="button"
+                    whileTap={
+                      prefersReducedMotion ? undefined : { scale: 0.98 }
+                    }
+                    onClick={() => startWorkoutDay(null)}
+                    className="pressable-touch flex min-h-[48px] min-w-[190px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-full border border-[var(--border-hairline-strong)] bg-[var(--surface-3)] px-4 text-[14px] font-semibold text-[var(--text-primary)]"
+                  >
+                    <AppIcon name="plus" size={17} />
+                    <span>Iniciar Treino Livre agora</span>
+                  </motion.button>
+
+                  <motion.button
+                    type="button"
+                    whileTap={
+                      prefersReducedMotion ? undefined : { scale: 0.98 }
+                    }
+                    onClick={() => startQuickWorkout("strength", 45)}
+                    className="pressable-touch flex min-h-[48px] min-w-[200px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-2)] px-4 text-[13px] font-semibold text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
+                  >
+                    <AppIcon name="timer" size={15} />
+                    <span>Já treinei (Esqueci de ligar)</span>
+                  </motion.button>
+                </div>
               </div>
             </motion.section>
 
@@ -1000,15 +1405,27 @@ export default function TreinoPage() {
                 </div>
               </div>
 
-              <motion.button
-                type="button"
-                whileTap={prefersReducedMotion ? undefined : { scale: 0.98 }}
-                onClick={() => startWorkoutDay(null)}
-                className="opal-bottom-lit-pill pressable-touch flex min-h-[52px] w-full cursor-pointer items-center justify-center gap-2 rounded-full px-5 text-[15px] font-semibold"
-              >
-                <AppIcon name="plus" size={18} />
-                <span>Iniciar Treino Livre</span>
-              </motion.button>
+              <div className="flex flex-wrap gap-2">
+                <motion.button
+                  type="button"
+                  whileTap={prefersReducedMotion ? undefined : { scale: 0.98 }}
+                  onClick={() => startWorkoutDay(null)}
+                  className="opal-bottom-lit-pill pressable-touch flex min-h-[52px] min-w-[180px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-full px-5 text-[15px] font-semibold"
+                >
+                  <AppIcon name="plus" size={18} />
+                  <span>Iniciar Treino Livre</span>
+                </motion.button>
+
+                <motion.button
+                  type="button"
+                  whileTap={prefersReducedMotion ? undefined : { scale: 0.98 }}
+                  onClick={() => startQuickWorkout("strength", 45)}
+                  className="pressable-touch flex min-h-[52px] min-w-[210px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-2)] px-4 text-[13px] font-semibold text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
+                >
+                  <AppIcon name="timer" size={15} />
+                  <span>Já treinei (Esqueci de ligar)</span>
+                </motion.button>
+              </div>
             </section>
 
             {/* Opal Ambient Rule Weekly Split Cards */}
@@ -1208,6 +1625,366 @@ export default function TreinoPage() {
             </section>
           </>
         )}
+            </motion.div>
+          )}
+
+          {selectedModality === "cardio" && (
+            <motion.div
+              key="modality-cardio"
+              initial={
+                prefersReducedMotion ? false : { opacity: 0, y: 8 }
+              }
+              animate={{ opacity: 1, y: 0 }}
+              exit={
+                prefersReducedMotion ? undefined : { opacity: 0, y: -6 }
+              }
+              transition={
+                prefersReducedMotion
+                  ? { duration: 0 }
+                  : { duration: 0.2, ease: [0.22, 1, 0.36, 1] }
+              }
+              className="space-y-5"
+            >
+              <section
+                aria-label="Lançador de Cardio"
+                className="opal-ambient-card space-y-5 p-5"
+              >
+                <div className="flex items-center gap-3.5">
+                  <ApolloMascot state="flex" size={92} moodGlow="mint" />
+                  <div className="min-w-0 flex-1">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[var(--accent-mint-soft)] px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--accent-mint-text)]">
+                      <AppIcon name="activity" size={12} />
+                      <span>Cardio &amp; Fôlego</span>
+                    </span>
+                    <h2 className="mt-1.5 text-[20px] font-bold tracking-[-0.02em] text-[var(--text-primary)]">
+                      Registrar sessão de Cardio
+                    </h2>
+                    <p className="mt-0.5 text-[13px] leading-snug text-[var(--text-secondary)]">
+                      Escolha a atividade e acompanhe tempo, distância, kcal e zona cardíaca.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <span className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-secondary)]">
+                    Atividade
+                  </span>
+                  <div className="flex flex-wrap gap-2">
+                    {CARDIO_ACTIVITIES.map((act) => {
+                      const active = selectedCardioActivity === act.id;
+                      return (
+                        <motion.button
+                          key={act.id}
+                          type="button"
+                          whileTap={
+                            prefersReducedMotion ? undefined : { scale: 0.96 }
+                          }
+                          onClick={() => {
+                            triggerHaptic("light");
+                            setSelectedCardioActivity(act.id);
+                          }}
+                          className={`pressable-touch inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-full border px-3.5 text-[13px] font-semibold transition-colors ${
+                            active
+                              ? "border-[var(--accent-mint-border)] bg-[var(--accent-mint-soft)] text-[var(--accent-mint-text)]"
+                              : "border-[var(--border-hairline)] bg-[var(--surface-3)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          <AppIcon name="activity" size={14} />
+                          <span>{act.label}</span>
+                        </motion.button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  <motion.button
+                    type="button"
+                    whileTap={
+                      prefersReducedMotion ? undefined : { scale: 0.97 }
+                    }
+                    onClick={() => startCardioWorkout(selectedCardioActivity)}
+                    className="opal-bottom-lit-pill pressable-touch flex min-h-[52px] min-w-[170px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-full px-5 text-[15px] font-semibold"
+                  >
+                    <AppIcon name="activity" size={18} />
+                    <span>Iniciar Cardio</span>
+                  </motion.button>
+
+                  <motion.button
+                    type="button"
+                    whileTap={
+                      prefersReducedMotion ? undefined : { scale: 0.97 }
+                    }
+                    onClick={() => startQuickWorkout("cardio", 45)}
+                    className="pressable-touch flex min-h-[52px] min-w-[210px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-2)] px-4 text-[13px] font-semibold text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
+                  >
+                    <AppIcon name="timer" size={15} />
+                    <span>Já treinei (Esqueci de ligar)</span>
+                  </motion.button>
+                </div>
+              </section>
+
+              <section className="space-y-2.5" aria-label="Atalhos de Cardio">
+                <div className="flex items-center justify-between px-1">
+                  <h2 className="text-xs font-semibold uppercase tracking-[0.06em] text-[var(--text-secondary)]">
+                    Atalhos rápidos
+                  </h2>
+                  <span className="text-xs font-medium text-[var(--text-muted)]">
+                    1 toque
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  {CARDIO_QUICK_PRESETS.map((preset) => (
+                    <motion.button
+                      key={preset.id}
+                      type="button"
+                      whileTap={
+                        prefersReducedMotion ? undefined : { scale: 0.97 }
+                      }
+                      onClick={() => startCardioWorkout(preset.activityId)}
+                      className="opal-ambient-card pressable-touch flex min-h-[64px] w-full cursor-pointer items-center justify-between gap-3 p-4 text-left"
+                    >
+                      <div className="flex min-w-0 items-center gap-3">
+                        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[var(--accent-lime-soft)] text-[var(--accent-lime)]">
+                          <AppIcon name="activity" size={18} />
+                        </span>
+                        <div className="min-w-0">
+                          <span className="block truncate text-[14px] font-bold text-[var(--text-primary)]">
+                            {preset.title}
+                          </span>
+                          <span className="block truncate text-[12px] text-[var(--text-secondary)]">
+                            {preset.subtitle}
+                          </span>
+                        </div>
+                      </div>
+                      <AppIcon
+                        name="chevronRight"
+                        size={16}
+                        className="shrink-0 text-[var(--text-muted)]"
+                      />
+                    </motion.button>
+                  ))}
+                </div>
+              </section>
+            </motion.div>
+          )}
+
+          {selectedModality === "jiujitsu" && (
+            <motion.div
+              key="modality-jiujitsu"
+              initial={
+                prefersReducedMotion ? false : { opacity: 0, y: 8 }
+              }
+              animate={{ opacity: 1, y: 0 }}
+              exit={
+                prefersReducedMotion ? undefined : { opacity: 0, y: -6 }
+              }
+              transition={
+                prefersReducedMotion
+                  ? { duration: 0 }
+                  : { duration: 0.2, ease: [0.22, 1, 0.36, 1] }
+              }
+              className="space-y-5"
+            >
+              <section
+                aria-label="Lançador de Jiu-Jitsu"
+                className="opal-ambient-card space-y-5 p-5"
+              >
+                <div className="flex items-center gap-3.5">
+                  <ApolloMascot state="flex" size={92} moodGlow="amber" />
+                  <div className="min-w-0 flex-1">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[var(--accent-peach-soft)] px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--accent-peach)]">
+                      <AppIcon name="kimono" size={12} />
+                      <span>Tatame</span>
+                    </span>
+                    <h2 className="mt-1.5 text-[20px] font-bold tracking-[-0.02em] text-[var(--text-primary)]">
+                      Registrar treino de Jiu-Jitsu
+                    </h2>
+                    <p className="mt-0.5 text-[13px] leading-snug text-[var(--text-secondary)]">
+                      Configure Gi ou No-Gi, rounds no tatame, técnica e finalizações.
+                    </p>
+                  </div>
+                </div>
+
+                {/* Animated Gi vs No-Gi Pill Toggle */}
+                <div className="space-y-2">
+                  <span className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-secondary)]">
+                    Modalidade no tatame
+                  </span>
+                  <div className="grid grid-cols-2 gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-3)] p-1">
+                    {(
+                      [
+                        { id: "gi", label: "Gi (Kimono)" },
+                        { id: "nogi", label: "No-Gi" },
+                      ] as const
+                    ).map((opt) => {
+                      const active = bjjStyle === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => {
+                            if (bjjStyle !== opt.id) {
+                              triggerHaptic("light");
+                              setBjjStyle(opt.id);
+                            }
+                          }}
+                          className={`pressable-touch relative flex min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-full px-3 text-[13px] font-semibold transition-colors ${
+                            active
+                              ? "text-[var(--accent-solid-fg)]"
+                              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          {active && (
+                            <motion.span
+                              layoutId="treino-bjj-style-pill"
+                              transition={
+                                prefersReducedMotion
+                                  ? { duration: 0 }
+                                  : {
+                                      type: "spring",
+                                      stiffness: 420,
+                                      damping: 32,
+                                    }
+                              }
+                              className="absolute inset-0 rounded-full bg-[var(--accent-solid-bg)] shadow-sm"
+                            />
+                          )}
+                          <span className="relative z-10 inline-flex items-center gap-1.5">
+                            <AppIcon name="kimono" size={14} />
+                            <span>{opt.label}</span>
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Rounds / Minutes Quick Selector */}
+                <div className="space-y-2">
+                  <span className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-secondary)]">
+                    Rounds e duração
+                  </span>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                    {BJJ_ROUND_PRESETS.map((rp) => {
+                      const isDrills = rp.sessionType === "drills";
+                      const active = isDrills
+                        ? bjjType === "drills"
+                        : bjjType !== "drills" &&
+                          bjjRounds === rp.rounds &&
+                          bjjRoundMinutes === rp.roundMinutes;
+                      return (
+                        <motion.button
+                          key={rp.id}
+                          type="button"
+                          whileTap={
+                            prefersReducedMotion ? undefined : { scale: 0.96 }
+                          }
+                          onClick={() => {
+                            triggerHaptic("light");
+                            setBjjRounds(rp.rounds);
+                            setBjjRoundMinutes(rp.roundMinutes);
+                            if (rp.sessionType) {
+                              setBjjType(rp.sessionType);
+                            } else if (bjjType === "drills") {
+                              setBjjType("technique_spar");
+                            }
+                          }}
+                          className={`pressable-touch font-lcd flex min-h-[44px] cursor-pointer items-center justify-center rounded-full border px-3 text-[13px] font-semibold transition-colors ${
+                            active
+                              ? "border-[var(--accent-peach)] bg-[var(--accent-peach-soft)] text-[var(--accent-peach)]"
+                              : "border-[var(--border-hairline)] bg-[var(--surface-3)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          {rp.label}
+                        </motion.button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  <motion.button
+                    type="button"
+                    whileTap={
+                      prefersReducedMotion ? undefined : { scale: 0.97 }
+                    }
+                    onClick={() => startJiuJitsuWorkout()}
+                    className="opal-bottom-lit-pill pressable-touch flex min-h-[52px] min-w-[180px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-full px-5 text-[15px] font-semibold"
+                  >
+                    <AppIcon name="kimono" size={18} />
+                    <span>Iniciar Jiu-Jitsu</span>
+                  </motion.button>
+
+                  <motion.button
+                    type="button"
+                    whileTap={
+                      prefersReducedMotion ? undefined : { scale: 0.97 }
+                    }
+                    onClick={() => startQuickWorkout("jiujitsu", 60)}
+                    className="pressable-touch flex min-h-[52px] min-w-[210px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-2)] px-4 text-[13px] font-semibold text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
+                  >
+                    <AppIcon name="timer" size={15} />
+                    <span>Já treinei (Esqueci de ligar)</span>
+                  </motion.button>
+                </div>
+              </section>
+
+              <section className="space-y-2.5" aria-label="Atalhos de Tatame">
+                <div className="flex items-center justify-between px-1">
+                  <h2 className="text-xs font-semibold uppercase tracking-[0.06em] text-[var(--text-secondary)]">
+                    Atalhos de tatame
+                  </h2>
+                  <span className="text-xs font-medium text-[var(--text-muted)]">
+                    1 toque
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  {BJJ_QUICK_PRESETS.map((preset) => (
+                    <motion.button
+                      key={preset.id}
+                      type="button"
+                      whileTap={
+                        prefersReducedMotion ? undefined : { scale: 0.97 }
+                      }
+                      onClick={() =>
+                        startJiuJitsuWorkout({
+                          style: preset.style,
+                          sessionType: preset.sessionType,
+                          rounds: preset.rounds,
+                          roundMinutes: preset.roundMinutes,
+                        })
+                      }
+                      className="opal-ambient-card pressable-touch flex min-h-[64px] w-full cursor-pointer items-center justify-between gap-3 p-4 text-left"
+                    >
+                      <div className="flex min-w-0 items-center gap-3">
+                        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[var(--accent-peach-soft)] text-[var(--accent-peach)]">
+                          <AppIcon name="kimono" size={18} />
+                        </span>
+                        <div className="min-w-0">
+                          <span className="block truncate text-[14px] font-bold text-[var(--text-primary)]">
+                            {preset.title}
+                          </span>
+                          <span className="block truncate text-[12px] text-[var(--text-secondary)]">
+                            {preset.subtitle}
+                          </span>
+                        </div>
+                      </div>
+                      <AppIcon
+                        name="chevronRight"
+                        size={16}
+                        className="shrink-0 text-[var(--text-muted)]"
+                      />
+                    </motion.button>
+                  ))}
+                </div>
+              </section>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
         {/* Recent Sessions */}
         {!loading && (
@@ -1218,37 +1995,33 @@ export default function TreinoPage() {
               </div>
             ) : (
               sessions.map((session) => {
-                const completedSets = session.sets.filter(
-                  (s) => s.completed
-                ).length;
+                const modality = normalizeWorkoutModality(session.modality);
+                const summary = formatWorkoutSessionSummary(session);
                 return (
                   <GroupedRow
                     key={session.id}
                     onClick={() => setDetailSession(session)}
                     leading={
-                      <span className="flex h-10 w-10 items-center justify-center rounded-full bg-[var(--accent-mint-soft)] text-[var(--accent-mint-text)]">
-                        <AppIcon name="dumbbell" size={18} />
+                      <span
+                        className={`flex h-10 w-10 items-center justify-center rounded-full ${MODALITY_BADGE_CLASSES[modality]}`}
+                      >
+                        <AppIcon name={MODALITY_ICONS[modality]} size={18} />
                       </span>
                     }
                     title={session.title}
                     subtitle={
                       <span className="font-lcd">
                         {formatSessionDate(session.startedAt)} ·{" "}
-                        {session.durationSeconds
-                          ? `${Math.max(1, Math.round(session.durationSeconds / 60))} min`
-                          : "—"}
+                        {getModalityLabel(modality)}
                       </span>
                     }
                     trailing={
                       <div className="text-right">
                         <span className="font-lcd block text-[13px] font-bold text-[var(--text-primary)]">
-                          <AnimatedNumber
-                            value={session.totalVolumeKg.toFixed(0)}
-                          />{" "}
-                          kg
+                          {summary.primaryMetric}
                         </span>
                         <span className="font-lcd block text-[11px] text-[var(--text-muted)]">
-                          {completedSets} séries
+                          {summary.secondaryMetric}
                         </span>
                       </div>
                     }
@@ -1374,6 +2147,14 @@ export default function TreinoPage() {
         day={activeDay}
         paired={Boolean(routineData?.paired)}
         previousByExercise={previousByExercise}
+        initialModality={sheetModality}
+        initialCardioActivity={sheetCardioActivity}
+        initialJiuJitsuStyle={sheetBjjStyle}
+        initialJiuJitsuType={sheetBjjType}
+        initialJiuJitsuRounds={sheetBjjRounds}
+        initialJiuJitsuRoundMinutes={sheetBjjRoundMinutes}
+        initialEntryMode={sheetEntryMode}
+        initialQuickMinutes={sheetQuickMinutes}
         onSaved={(savedSession) => {
           setSessions((prev) => [savedSession, ...prev]);
           void loadWorkoutData();
@@ -1381,61 +2162,308 @@ export default function TreinoPage() {
       />
 
       {/* Past Workout Detail Sheet */}
-      <SpringSheet
-        open={Boolean(detailSession)}
-        onClose={() => setDetailSession(null)}
-        initialDetent="medium"
-        detents={["medium", "large"]}
-        title={detailSession?.title ?? "Resumo do treino"}
-        subtitle={
-          detailSession
-            ? `${formatSessionDate(detailSession.startedAt)} · ${detailSession.totalVolumeKg.toFixed(0)} kg`
-            : undefined
-        }
-      >
-        {detailSession && (
-          <div className="space-y-4">
-            {detailSession.photoUrl && (
-              <img
-                src={detailSession.photoUrl}
-                alt={detailSession.title}
-                loading="lazy"
-                decoding="async"
-                className="max-h-64 w-full rounded-2xl object-cover"
-              />
-            )}
+      {(() => {
+        const detailModality = detailSession
+          ? normalizeWorkoutModality(detailSession.modality)
+          : "strength";
+        const detailSummary = detailSession
+          ? formatWorkoutSessionSummary(detailSession)
+          : null;
+        const cardioDetails =
+          detailSession && detailModality === "cardio"
+            ? (parseSessionDetails(
+                "cardio",
+                detailSession.details
+              ) as CardioWorkoutDetails)
+            : null;
+        const bjjDetails =
+          detailSession && detailModality === "jiujitsu"
+            ? (parseSessionDetails(
+                "jiujitsu",
+                detailSession.details
+              ) as JiuJitsuWorkoutDetails)
+            : null;
+        const cardioActivityLabel = cardioDetails?.activity
+          ? (CARDIO_ACTIVITIES.find((a) => a.id === cardioDetails.activity)
+              ?.label ?? cardioDetails.activity)
+          : null;
+        const cardioZoneHint = cardioDetails?.avgHeartRateZone
+          ? CARDIO_HEART_ZONES.find(
+              (z) => z.id === cardioDetails.avgHeartRateZone
+            )?.hint
+          : null;
+        const cardioPace =
+          detailSession && cardioDetails?.distanceKm
+            ? formatPaceMinPerKm(
+                detailSession.durationSeconds,
+                cardioDetails.distanceKm
+              )
+            : null;
+        const bjjSessionTypeLabel = bjjDetails?.sessionType
+          ? (JIUJITSU_SESSION_TYPES.find(
+              (t) => t.id === bjjDetails.sessionType
+            )?.label ?? bjjDetails.sessionType)
+          : null;
+        const detailDurationMin =
+          detailSession?.durationSeconds && detailSession.durationSeconds > 0
+            ? Math.max(1, Math.round(detailSession.durationSeconds / 60))
+            : null;
 
-            {detailSession.notes && (
-              <GroupedSection title="Notas">
-                <p className="p-4 text-[14px] text-[var(--text-primary)]">
-                  {detailSession.notes}
-                </p>
-              </GroupedSection>
-            )}
-
-            <GroupedSection title="Séries registradas">
-              {detailSession.sets.map((s) => (
-                <div
-                  key={s.id}
-                  className="flex items-center justify-between gap-2 px-4 py-3 text-[13px]"
-                >
-                  <div className="min-w-0 flex-1">
-                    <span className="block truncate font-semibold text-[var(--text-primary)]">
-                      {s.exerciseName}
+        return (
+          <SpringSheet
+            open={Boolean(detailSession)}
+            onClose={() => setDetailSession(null)}
+            initialDetent="medium"
+            detents={["medium", "large"]}
+            title={detailSession?.title ?? "Resumo do treino"}
+            subtitle={
+              detailSession && detailSummary
+                ? `${formatSessionDate(detailSession.startedAt)} · ${detailSummary.primaryMetric}`
+                : undefined
+            }
+          >
+            {detailSession && detailSummary && (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-2)] px-4 py-3">
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[12px] font-semibold ${MODALITY_BADGE_CLASSES[detailModality]}`}
+                  >
+                    <AppIcon name={MODALITY_ICONS[detailModality]} size={13} />
+                    <span>{getModalityLabel(detailModality)}</span>
+                  </span>
+                  <div className="text-right">
+                    <span className="font-lcd block text-[14px] font-bold text-[var(--text-primary)]">
+                      {detailSummary.primaryMetric}
                     </span>
-                    <span className="font-lcd text-[11px] text-[var(--text-secondary)]">
-                      {s.isWarmup ? "Aquecimento" : `Série ${s.setNumber}`}
+                    <span className="font-lcd block text-[11px] text-[var(--text-secondary)]">
+                      {detailSummary.secondaryMetric}
                     </span>
                   </div>
-                  <span className="font-lcd font-semibold text-[var(--accent-mint-text)]">
-                    {s.weightKg} kg × {s.reps}
-                  </span>
                 </div>
-              ))}
-            </GroupedSection>
-          </div>
-        )}
-      </SpringSheet>
+
+                {detailSession.photoUrl && (
+                  <img
+                    src={detailSession.photoUrl}
+                    alt={detailSession.title}
+                    loading="lazy"
+                    decoding="async"
+                    className="max-h-64 w-full rounded-2xl object-cover"
+                  />
+                )}
+
+                {detailSession.notes && (
+                  <GroupedSection title="Notas">
+                    <p className="p-4 text-[14px] text-[var(--text-primary)]">
+                      {detailSession.notes}
+                    </p>
+                  </GroupedSection>
+                )}
+
+                {detailSession.sets.length > 0 ? (
+                  <GroupedSection title="Séries registradas">
+                    {detailSession.sets.map((s) => (
+                      <div
+                        key={s.id}
+                        className="flex items-center justify-between gap-2 px-4 py-3 text-[13px]"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <span className="block truncate font-semibold text-[var(--text-primary)]">
+                            {s.exerciseName}
+                          </span>
+                          <span className="font-lcd text-[11px] text-[var(--text-secondary)]">
+                            {s.isWarmup
+                              ? "Aquecimento"
+                              : `Série ${s.setNumber}`}
+                          </span>
+                        </div>
+                        <span className="font-lcd font-semibold text-[var(--accent-mint-text)]">
+                          {s.weightKg} kg × {s.reps}
+                        </span>
+                      </div>
+                    ))}
+                  </GroupedSection>
+                ) : detailModality === "cardio" && cardioDetails ? (
+                  <GroupedSection title="Detalhes do Cardio">
+                    {cardioActivityLabel && (
+                      <GroupedRow
+                        title="Atividade"
+                        trailing={
+                          <span className="font-semibold text-[var(--text-primary)]">
+                            {cardioActivityLabel}
+                          </span>
+                        }
+                      />
+                    )}
+                    {detailDurationMin !== null && (
+                      <GroupedRow
+                        title="Duração"
+                        trailing={
+                          <span className="font-lcd font-semibold text-[var(--text-primary)]">
+                            {detailDurationMin} min
+                          </span>
+                        }
+                      />
+                    )}
+                    {typeof cardioDetails.distanceKm === "number" && (
+                      <GroupedRow
+                        title="Distância"
+                        trailing={
+                          <span className="font-lcd font-semibold text-[var(--accent-mint-text)]">
+                            {cardioDetails.distanceKm
+                              .toFixed(2)
+                              .replace(/\.?0+$/, "")}{" "}
+                            km
+                          </span>
+                        }
+                      />
+                    )}
+                    {cardioPace && (
+                      <GroupedRow
+                        title="Pace médio"
+                        trailing={
+                          <span className="font-lcd font-semibold text-[var(--text-primary)]">
+                            {cardioPace}
+                          </span>
+                        }
+                      />
+                    )}
+                    {typeof cardioDetails.caloriesKcal === "number" && (
+                      <GroupedRow
+                        title="Gasto calórico"
+                        trailing={
+                          <span className="font-lcd font-semibold text-[var(--text-primary)]">
+                            {Math.round(cardioDetails.caloriesKcal)} kcal
+                          </span>
+                        }
+                      />
+                    )}
+                    {cardioDetails.avgHeartRateZone && (
+                      <GroupedRow
+                        title="Zona cardíaca"
+                        trailing={
+                          <span className="font-lcd font-semibold text-[var(--text-primary)]">
+                            {cardioDetails.avgHeartRateZone}
+                            {cardioZoneHint ? ` · ${cardioZoneHint}` : ""}
+                          </span>
+                        }
+                      />
+                    )}
+                    {cardioDetails.inclineOrLevel && (
+                      <GroupedRow
+                        title="Inclinação / Nível"
+                        trailing={
+                          <span className="font-lcd font-semibold text-[var(--text-primary)]">
+                            {cardioDetails.inclineOrLevel}
+                          </span>
+                        }
+                      />
+                    )}
+                    {typeof cardioDetails.rpe === "number" && (
+                      <GroupedRow
+                        title="Esforço percebido (RPE)"
+                        trailing={
+                          <span className="font-lcd font-semibold text-[var(--text-primary)]">
+                            {cardioDetails.rpe}/10
+                          </span>
+                        }
+                      />
+                    )}
+                  </GroupedSection>
+                ) : detailModality === "jiujitsu" && bjjDetails ? (
+                  <GroupedSection title="Detalhes do Tatame">
+                    <GroupedRow
+                      title="Estilo"
+                      trailing={
+                        <span className="font-semibold text-[var(--text-primary)]">
+                          {bjjDetails.style === "nogi"
+                            ? "No-Gi"
+                            : "Gi (Kimono)"}
+                        </span>
+                      }
+                    />
+                    {bjjSessionTypeLabel && (
+                      <GroupedRow
+                        title="Formato"
+                        trailing={
+                          <span className="font-semibold text-[var(--text-primary)]">
+                            {bjjSessionTypeLabel}
+                          </span>
+                        }
+                      />
+                    )}
+                    {detailDurationMin !== null && (
+                      <GroupedRow
+                        title="Duração total"
+                        trailing={
+                          <span className="font-lcd font-semibold text-[var(--text-primary)]">
+                            {detailDurationMin} min
+                          </span>
+                        }
+                      />
+                    )}
+                    {typeof bjjDetails.rounds === "number" && (
+                      <GroupedRow
+                        title="Rounds"
+                        trailing={
+                          <span className="font-lcd font-semibold text-[var(--accent-peach)]">
+                            {bjjDetails.rounds}
+                            {typeof bjjDetails.roundMinutes === "number"
+                              ? ` × ${bjjDetails.roundMinutes} min`
+                              : ""}
+                          </span>
+                        }
+                      />
+                    )}
+                    {bjjDetails.focus && (
+                      <GroupedRow
+                        title="Foco técnico"
+                        trailing={
+                          <span className="font-semibold text-[var(--text-primary)]">
+                            {bjjDetails.focus}
+                          </span>
+                        }
+                      />
+                    )}
+                    {typeof bjjDetails.submissions === "number" && (
+                      <GroupedRow
+                        title="Finalizações"
+                        trailing={
+                          <span className="font-lcd font-semibold text-[var(--text-primary)]">
+                            {bjjDetails.submissions}
+                          </span>
+                        }
+                      />
+                    )}
+                    {typeof bjjDetails.rpe === "number" && (
+                      <GroupedRow
+                        title="Esforço percebido (RPE)"
+                        trailing={
+                          <span className="font-lcd font-semibold text-[var(--text-primary)]">
+                            {bjjDetails.rpe}/10
+                          </span>
+                        }
+                      />
+                    )}
+                  </GroupedSection>
+                ) : (
+                  <GroupedSection title="Resumo da sessão">
+                    <GroupedRow
+                      title="Duração"
+                      trailing={
+                        <span className="font-lcd font-semibold text-[var(--text-primary)]">
+                          {detailDurationMin !== null
+                            ? `${detailDurationMin} min`
+                            : "Concluído"}
+                        </span>
+                      }
+                    />
+                  </GroupedSection>
+                )}
+              </div>
+            )}
+          </SpringSheet>
+        );
+      })()}
     </div>
   );
 }
