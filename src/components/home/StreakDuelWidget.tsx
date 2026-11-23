@@ -25,6 +25,7 @@ import {
   showApolloThinking,
 } from "@/lib/feedback-hud";
 import { triggerHaptic } from "@/lib/haptics";
+import type { UserAvatarRingProp } from "@/lib/theme/appearance";
 import type { StreakWeekDay } from "@/lib/types/app";
 
 export interface StreakTodaySummary {
@@ -43,6 +44,8 @@ export interface StreakTodaySummary {
 export interface StreakDuelWidgetProps {
   myName: string;
   myAvatarUrl?: string | null;
+  myRingColor?: UserAvatarRingProp;
+  partnerRingColor?: UserAvatarRingProp;
   apolloState: ApolloState;
   me: {
     currentStreak: number;
@@ -120,6 +123,8 @@ function getStreakThermalStage(days: number): string {
 export function StreakDuelWidget({
   myName,
   myAvatarUrl,
+  myRingColor = "mint",
+  partnerRingColor = "violet",
   apolloState,
   me,
   partner,
@@ -466,7 +471,7 @@ export function StreakDuelWidget({
                   src={myAvatarUrl}
                   name={myName}
                   size={24}
-                  ring={me.completedToday ? "mint" : "none"}
+                  ring={me.completedToday ? myRingColor : "none"}
                 />
                 <span className="truncate text-[12px] font-semibold text-[var(--text-primary)]">
                   {myName.split(" ")[0]}
@@ -486,7 +491,7 @@ export function StreakDuelWidget({
                     src={partner.avatarUrl}
                     name={partner.displayName}
                     size={24}
-                    ring={partner.completedToday ? "violet" : "none"}
+                    ring={partner.completedToday ? partnerRingColor : "none"}
                   />
                   <span className="truncate text-[12px] font-semibold text-[var(--text-primary)]">
                     {partner.displayName.split(" ")[0]}
@@ -766,7 +771,7 @@ export function StreakDuelWidget({
                         src={myAvatarUrl}
                         name={myName}
                         size={38}
-                        ring={me.completedToday ? "mint" : "none"}
+                        ring={myRingColor}
                       />
                       <div className="min-w-0">
                         <p className="truncate text-[15px] font-bold text-[var(--text-primary)]">

@@ -172,6 +172,68 @@ describe("Task 10 App Support Routes (PATCH /api/auth/me, GET /api/diet/logs, GE
       `today:${USER_A_ID}:2026-11-21`,
       `today:${USER_A_ID}:2026-11-22`
     );
+
+    // 4. Rejects unsupported accentColor values and persists valid appearance preferences
+    mockActiveSession();
+    const badAccentRes = await mePatch(
+      new NextRequest("http://localhost:3000/api/auth/me", {
+        method: "PATCH",
+        headers: {
+          origin: "http://localhost:3000",
+          "content-type": "application/json",
+          cookie: makeCookie(),
+        },
+        body: JSON.stringify({ accentColor: "pink" }),
+      })
+    );
+    expect(badAccentRes.status).toBe(400);
+
+    mockDelCacheKeys.mockClear();
+    mockActiveSession();
+    mockQuery.mockResolvedValueOnce({
+      rows: [
+        {
+          id: USER_A_ID,
+          email: "pedro@tandem.app",
+          display_name: "Pedro",
+          avatar_url: null,
+          accent_color: "blue",
+          avatar_ring_color: "pink",
+          prev_timezone: "Asia/Tokyo",
+          timezone: "Asia/Tokyo",
+          daily_water_goal_ml: 2500,
+          daily_kcal_target: 2200,
+          notification_prefs: {
+            mealReminders: ["09:00", "13:00"],
+            streakWarningHour: 21,
+            pushPartnerEvents: false,
+          },
+          onboarding_completed: true,
+          created_at: new Date().toISOString(),
+          couple_id: COUPLE_A_ID,
+        },
+      ],
+    });
+
+    const appearanceRes = await mePatch(
+      new NextRequest("http://localhost:3000/api/auth/me", {
+        method: "PATCH",
+        headers: {
+          origin: "http://localhost:3000",
+          "content-type": "application/json",
+          cookie: makeCookie(),
+        },
+        body: JSON.stringify({ accentColor: "blue", avatarRingColor: "pink" }),
+      })
+    );
+    expect(appearanceRes.status).toBe(200);
+    const appearanceJson = await appearanceRes.json();
+    expect(appearanceJson.user.accentColor).toBe("blue");
+    expect(appearanceJson.user.avatarRingColor).toBe("pink");
+
+    const updateCall = mockQuery.mock.calls.at(-1);
+    expect(updateCall?.[1]?.slice(9, 11)).toEqual(["blue", "pink"]);
+    expect(mockDelCacheKeys).toHaveBeenCalledWith(`feed:${COUPLE_A_ID}:p1`);
   });
 
   it("validates date parameter and returns diet plan + logs on GET /api/diet/logs", async () => {

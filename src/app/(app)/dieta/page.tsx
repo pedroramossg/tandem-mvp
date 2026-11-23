@@ -5,6 +5,12 @@ import { useRouter } from "next/navigation";
 import { motion, useReducedMotion } from "motion/react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { ApolloMascot } from "@/components/apollo/ApolloMascot";
+import { DietQuickActionFab } from "@/components/diet/DietQuickActionFab";
+import {
+  DietSearchFoodSheet,
+  type DietSearchFoodSubmission,
+} from "@/components/diet/DietSearchFoodSheet";
+import { emitStreakCelebration } from "@/components/streak/StreakCelebrationModal";
 import { AnimatedNumber } from "@/components/ui/AnimatedNumber";
 import { AppIcon, IconSwap } from "@/components/ui/AppIcon";
 import { GroupedRow, GroupedSection } from "@/components/ui/GroupedSection";
@@ -75,9 +81,15 @@ export default function DietaPage() {
   const [photoUploading, setPhotoUploading] = useState(false);
   const [shareToFeed, setShareToFeed] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [searchSheetOpen, setSearchSheetOpen] = useState(false);
+  const [searchSheetInitialMode, setSearchSheetInitialMode] = useState<
+    "search" | "create"
+  >("search");
   const inFlightKeysRef = useRef<Set<string>>(new Set());
   const deletingIdsRef = useRef<Set<string>>(new Set());
   const submittingFreeRef = useRef(false);
+  const waterAddingRef = useRef(false);
+  const loggingSearchedFoodRef = useRef(false);
 
   const schedule = useMemo(
     () => resolveNextMealSlot(data?.plan?.slots ?? [], data?.logs ?? [], getLocalHourDecimal()),
@@ -207,6 +219,14 @@ export default function DietaPage() {
 
       const body = (await res.json().catch(() => ({}))) as {
         log?: MealLogItem;
+        deduplicated?: boolean;
+        streak?: {
+          advanced?: boolean;
+          currentStreak?: number;
+          coupleStreak?: number;
+          coupleAdvanced?: boolean;
+          earnedFreezeToken?: boolean;
+        } | null;
         error?: string;
       };
 
@@ -227,6 +247,15 @@ export default function DietaPage() {
         };
       });
       showApolloSuccess(`${slot.name} registrado!`, "laugh_wave");
+      if (body?.streak?.advanced === true) {
+        emitStreakCelebration({
+          currentStreak: body.streak.currentStreak ?? 1,
+          coupleStreak: body.streak.coupleStreak ?? 0,
+          coupleAdvanced: Boolean(body.streak.coupleAdvanced),
+          earnedFreezeToken: Boolean(body.streak.earnedFreezeToken),
+          sourceLabel: "Dieta registrada!",
+        });
+      }
     } catch {
       setData(previousSnapshot);
       triggerHaptic("error");
@@ -293,6 +322,14 @@ export default function DietaPage() {
 
       const body = (await res.json().catch(() => ({}))) as {
         log?: MealLogItem;
+        deduplicated?: boolean;
+        streak?: {
+          advanced?: boolean;
+          currentStreak?: number;
+          coupleStreak?: number;
+          coupleAdvanced?: boolean;
+          earnedFreezeToken?: boolean;
+        } | null;
         error?: string;
       };
 
@@ -313,6 +350,15 @@ export default function DietaPage() {
       );
       setSheetOpen(false);
       showApolloSuccess("Refeição Livre registrada!", "laugh_wave");
+      if (body?.streak?.advanced === true) {
+        emitStreakCelebration({
+          currentStreak: body.streak.currentStreak ?? 1,
+          coupleStreak: body.streak.coupleStreak ?? 0,
+          coupleAdvanced: Boolean(body.streak.coupleAdvanced),
+          earnedFreezeToken: Boolean(body.streak.earnedFreezeToken),
+          sourceLabel: "Dieta registrada!",
+        });
+      }
     } catch {
       setData(previousSnapshot);
       triggerHaptic("error");
@@ -385,6 +431,233 @@ export default function DietaPage() {
     setPhotoUrl(null);
     setShareToFeed(Boolean(data?.paired));
     setSheetOpen(true);
+  };
+
+  const openSearchFoodSheet = (mode: "search" | "create") => {
+    triggerHaptic("light");
+    setSearchSheetInitialMode(mode);
+    setSearchSheetOpen(true);
+  };
+
+  const handleAddWaterQuick = async (amountMl = 250) => {
+    if (!data || waterAddingRef.current) return;
+    setErrorBanner(null);
+
+    if (!data.isToday) {
+      triggerHaptic("error");
+      showApolloError("Volte para Hoje para registrar água.");
+      return;
+    }
+
+    waterAddingRef.current = true;
+    const previousWater = data.water;
+    const optimisticTotal = previousWater.totalMl + amountMl;
+
+    setData((curr) =>
+      curr
+        ? {
+            ...curr,
+            water: {
+              ...curr.water,
+              totalMl: optimisticTotal,
+            },
+          }
+        : curr
+    );
+    triggerHaptic("confirm");
+    showApolloThinking(`Registrando +${amountMl}ml de água...`);
+
+    try {
+      const res = await fetch("/api/water/logs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ amountMl }),
+      });
+
+      const body = (await res.json().catch(() => ({}))) as {
+        totalMl?: number;
+        goalMl?: number;
+        error?: string;
+      };
+
+      if (!res.ok) {
+        setData((curr) => (curr ? { ...curr, water: previousWater } : curr));
+        triggerHaptic("error");
+        showApolloError(body.error || "Não foi possível registrar a água.");
+        return;
+      }
+
+      const nextTotal =
+        typeof body.totalMl === "number" ? body.totalMl : optimisticTotal;
+      const nextGoal =
+        typeof body.goalMl === "number" ? body.goalMl : previousWater.goalMl;
+
+      setData((curr) =>
+        curr
+          ? {
+              ...curr,
+              water: {
+                totalMl: nextTotal,
+                goalMl: nextGoal,
+              },
+            }
+          : curr
+      );
+      showApolloSuccess(
+        `+${amountMl}ml de água! (${nextTotal}/${nextGoal}ml)`,
+        "laugh_wave"
+      );
+    } catch {
+      setData((curr) => (curr ? { ...curr, water: previousWater } : curr));
+      triggerHaptic("error");
+      showApolloError("Erro de rede ao registrar água.");
+    } finally {
+      waterAddingRef.current = false;
+    }
+  };
+
+  const handleLogSearchedFood = async ({
+    food,
+    grams,
+    macros,
+    slotId,
+    isFreeMeal,
+    shareToFeed: shouldShare,
+  }: DietSearchFoodSubmission): Promise<boolean> => {
+    if (!data || loggingSearchedFoodRef.current) return false;
+    setErrorBanner(null);
+
+    if (!data.isToday) {
+      triggerHaptic("error");
+      showApolloError("Volte para Hoje para registrar novas refeições.");
+      return false;
+    }
+
+    if (!data.paired) {
+      triggerHaptic("error");
+      showApolloError("Conecte seu par no Perfil para registrar refeições.");
+      return false;
+    }
+
+    loggingSearchedFoodRef.current = true;
+    const customTitle = `${food.name} (${grams}g)`.slice(0, 160);
+    const captionText =
+      `${food.name} (${grams}g) · ${macros.calories} kcal · P ${macros.proteinG}g · C ${macros.carbsG}g · G ${macros.fatG}g`.slice(
+        0,
+        500
+      );
+    const idempotencyKey = makeIdempotencyKey();
+    const tempId = `temp-${idempotencyKey}`;
+    const resolvedSlotId = isFreeMeal ? null : slotId;
+
+    const optimisticLog: MealLogItem = {
+      id: tempId,
+      slotId: resolvedSlotId,
+      optionId: null,
+      customTitle,
+      isFreeMeal,
+      photoUrl: null,
+      loggedDate: data.date,
+      createdAt: new Date().toISOString(),
+    };
+
+    const previousSnapshot = data;
+    const nextLogs = [...data.logs, optimisticLog];
+    setData({
+      ...data,
+      logs: nextLogs,
+      loggedSlotsCount: recalcLoggedCount(nextLogs, data.plan?.slots ?? []),
+      freeMealsUsedThisWeek: isFreeMeal
+        ? data.freeMealsUsedThisWeek + 1
+        : data.freeMealsUsedThisWeek,
+    });
+    triggerHaptic("confirm");
+    showApolloThinking(`Adicionando ${food.name}...`);
+
+    try {
+      const res = await fetch("/api/diet/logs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          slotId: resolvedSlotId,
+          optionId: null,
+          customTitle,
+          isFreeMeal,
+          shareToFeed: shouldShare,
+          caption: captionText,
+          idempotencyKey,
+          macros: {
+            calories: macros.calories,
+            proteinG: macros.proteinG,
+            carbsG: macros.carbsG,
+            fatG: macros.fatG,
+            items: [`${grams}g ${food.name}`],
+          },
+        }),
+      });
+
+      const body = (await res.json().catch(() => ({}))) as {
+        log?: MealLogItem;
+        deduplicated?: boolean;
+        streak?: {
+          advanced?: boolean;
+          currentStreak?: number;
+          coupleStreak?: number;
+          coupleAdvanced?: boolean;
+          earnedFreezeToken?: boolean;
+        } | null;
+        error?: string;
+      };
+
+      if (!res.ok || !body.log) {
+        setData(previousSnapshot);
+        triggerHaptic("error");
+        showApolloError(body.error || "Não foi possível registrar o alimento.");
+        return false;
+      }
+
+      setData((curr) => {
+        if (!curr) return curr;
+        const replaced = curr.logs.map((l) => (l.id === tempId ? body.log! : l));
+        return {
+          ...curr,
+          logs: replaced,
+          loggedSlotsCount: recalcLoggedCount(replaced, curr.plan?.slots ?? []),
+        };
+      });
+      showApolloSuccess(`${food.name} adicionado!`, "laugh_wave");
+      if (body?.streak?.advanced === true) {
+        emitStreakCelebration({
+          currentStreak: body.streak.currentStreak ?? 1,
+          coupleStreak: body.streak.coupleStreak ?? 0,
+          coupleAdvanced: Boolean(body.streak.coupleAdvanced),
+          earnedFreezeToken: Boolean(body.streak.earnedFreezeToken),
+          sourceLabel: "Dieta registrada!",
+        });
+      }
+      return true;
+    } catch {
+      setData(previousSnapshot);
+      triggerHaptic("error");
+      showApolloError("Erro de rede ao registrar alimento.");
+      return false;
+    } finally {
+      loggingSearchedFoodRef.current = false;
+    }
+  };
+
+  const handleJumpToNextMeal = () => {
+    const targetSlot =
+      schedule.currentOrNextSlot ?? data?.plan?.slots[0] ?? null;
+    if (!targetSlot) {
+      triggerHaptic("error");
+      showApolloError("Nenhuma refeição configurada no plano ativo.");
+      return;
+    }
+    scrollToSlot(targetSlot.id);
+    if (schedule.allDone) {
+      showApolloSuccess("Todas as refeições de hoje já foram concluídas!", "fire");
+    }
   };
 
   const handlePhotoSelected = async (event: ChangeEvent<HTMLInputElement>) => {
@@ -1074,9 +1347,41 @@ export default function DietaPage() {
                     ? "Conecte seu par para registrar"
                     : "Confirmar refeição"}
             </span>
-          </button>
-        </div>
-      </SpringSheet>
+            </button>
+          </div>
+        </SpringSheet>
+
+      <DietSearchFoodSheet
+        open={searchSheetOpen}
+        initialMode={searchSheetInitialMode}
+        onClose={() => setSearchSheetOpen(false)}
+        slots={data?.plan?.slots ?? []}
+        defaultSlotId={schedule.currentOrNextSlot?.id ?? null}
+        canLog={Boolean(data?.isToday && data?.paired)}
+        disabledReason={
+          !data?.isToday
+            ? "Volte para Hoje para registrar"
+            : !data?.paired
+              ? "Conecte seu par para registrar"
+              : null
+        }
+        paired={Boolean(data?.paired)}
+        onAddFood={handleLogSearchedFood}
+      />
+
+      <DietQuickActionFab
+        hidden={sheetOpen || searchSheetOpen}
+        canLogWater={Boolean(data?.isToday)}
+        hasNextMeal={Boolean(
+          schedule.currentOrNextSlot ?? data?.plan?.slots.length
+        )}
+        nextMealName={schedule.currentOrNextSlot?.name ?? null}
+        onSearchFood={() => openSearchFoodSheet("search")}
+        onCreateFood={() => openSearchFoodSheet("create")}
+        onAddWater={() => void handleAddWaterQuick(250)}
+        onFreeMeal={openFreeMealSheet}
+        onNextMeal={handleJumpToNextMeal}
+      />
     </div>
   );
 }

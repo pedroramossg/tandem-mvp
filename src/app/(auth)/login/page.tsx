@@ -7,6 +7,7 @@ import { ApolloMascot } from "@/components/apollo/ApolloMascot";
 import { PwaInstallGate } from "@/components/pwa/PwaInstallGate";
 import { AppIcon } from "@/components/ui/AppIcon";
 import { GroupedSection } from "@/components/ui/GroupedSection";
+import { TandemLogo } from "@/components/ui/TandemLogo";
 import {
   showApolloError,
   showApolloSuccess,
@@ -15,8 +16,6 @@ import {
 import { triggerHaptic } from "@/lib/haptics";
 
 type AuthMode = "login" | "register";
-
-const SPLASH_DURATION_MS = 2100;
 
 function mapAuthError(rawError: string | undefined, mode: AuthMode): string {
   if (!rawError) {
@@ -53,7 +52,6 @@ function mapAuthError(rawError: string | undefined, mode: AuthMode): string {
 export default function LoginPage() {
   const router = useRouter();
   const prefersReducedMotion = Boolean(useReducedMotion());
-  const [showSplash, setShowSplash] = useState(true);
   const [mode, setMode] = useState<AuthMode>("login");
   const [email, setEmail] = useState("");
   const [displayName, setDisplayName] = useState("");
@@ -106,40 +104,6 @@ export default function LoginPage() {
       // Safe no-op if URL/localStorage access fails
     }
   }, []);
-
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    if (prefersReducedMotion || params.get("nosplash") === "1") {
-      setShowSplash(false);
-      return;
-    }
-
-    const timer = window.setTimeout(() => {
-      setShowSplash(false);
-    }, SPLASH_DURATION_MS);
-
-    return () => window.clearTimeout(timer);
-  }, [prefersReducedMotion]);
-
-  const isSplashVisible = showSplash && !prefersReducedMotion;
-
-  useEffect(() => {
-    if (!isSplashVisible) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Enter" || event.key === "Escape") {
-        event.preventDefault();
-        triggerHaptic("light");
-        setShowSplash(false);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isSplashVisible]);
-
-  const dismissSplash = () => {
-    triggerHaptic("light");
-    setShowSplash(false);
-  };
 
   const switchMode = (nextMode: AuthMode) => {
     triggerHaptic("light");
@@ -242,83 +206,13 @@ export default function LoginPage() {
 
   return (
     <PwaInstallGate inviteCode={urlInviteCode || (inviteSecret.trim() || null)}>
-      <AnimatePresence>
-        {isSplashVisible && (
-          <motion.div
-            key="tandem-splash"
-            role="button"
-            tabIndex={0}
-            aria-label="Pular tela de abertura"
-            onClick={dismissSplash}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === " " || e.key === "Escape") {
-                e.preventDefault();
-                dismissSplash();
-              }
-            }}
-            initial={{ opacity: 1, scale: 1, filter: "blur(0px)" }}
-            exit={{ opacity: 0, scale: 1.03, filter: "blur(10px)" }}
-            transition={{ duration: 0.42, ease: [0.22, 1, 0.36, 1] }}
-            className="fixed inset-0 z-50 flex cursor-pointer flex-col items-center justify-center bg-[var(--bg-canvas)] px-6 select-none"
-          >
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-0"
-              style={{ backgroundImage: "var(--halo-ambient)" }}
-            />
-
-            <div className="relative z-10 flex flex-col items-center text-center">
-              <motion.div
-                initial={{ opacity: 0, scale: 0.92, y: 8 }}
-                animate={{ opacity: 1, scale: 1, y: 0 }}
-                transition={{ duration: 0.48, ease: [0.22, 1, 0.36, 1] }}
-              >
-                <ApolloMascot
-                  state="laugh_wave"
-                  size={148}
-                  priority
-                />
-              </motion.div>
-
-              <motion.span
-                initial={{
-                  opacity: 0,
-                  y: 10,
-                  scale: 0.96,
-                  filter: "blur(6px)",
-                }}
-                animate={{
-                  opacity: 1,
-                  y: 0,
-                  scale: 1,
-                  filter: "blur(0px)",
-                }}
-                transition={{
-                  delay: 0.16,
-                  type: "spring",
-                  stiffness: 260,
-                  damping: 24,
-                }}
-                className="mt-5 text-[36px] font-bold leading-none tracking-[-0.04em] text-[var(--text-primary)]"
-              >
-                Tandem
-              </motion.span>
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
       <motion.div
         initial={
           prefersReducedMotion
             ? false
             : { opacity: 0, scale: 0.97, filter: "blur(6px)" }
         }
-        animate={
-          isSplashVisible && !prefersReducedMotion
-            ? { opacity: 0, scale: 0.97, filter: "blur(6px)" }
-            : { opacity: 1, scale: 1, filter: "blur(0px)" }
-        }
+        animate={{ opacity: 1, scale: 1, filter: "blur(0px)" }}
         transition={
           prefersReducedMotion
             ? { duration: 0 }
@@ -339,8 +233,11 @@ export default function LoginPage() {
             <span>Modo Casal Privado</span>
           </span>
 
-          <h1 className="mt-4 text-[30px] font-bold leading-tight tracking-[-0.04em] text-[var(--text-primary)]">
-            {mode === "login" ? "Entrar no Tandem" : "Criar conta do casal"}
+          <div className="mt-4 flex items-center justify-center">
+            <TandemLogo height={34} animated />
+          </div>
+          <h1 className="mt-3 text-[22px] font-semibold leading-tight tracking-[-0.03em] text-[var(--text-primary)]">
+            {mode === "login" ? "Entrar na sua conta" : "Criar conta do casal"}
           </h1>
           <p className="mt-1.5 max-w-[300px] text-[14px] leading-snug text-[var(--text-secondary)]">
             {mode === "login"

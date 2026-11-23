@@ -808,9 +808,15 @@ export default function TreinoPage() {
     useState<PersistedActiveTimerState | null>(null);
   const [timerNowMs, setTimerNowMs] = useState<number>(() => Date.now());
 
-  // Past session detail sheet
+  // Past session detail & deletion state
   const [detailSession, setDetailSession] =
     useState<WorkoutSessionRecord | null>(null);
+  const [confirmDeleteSessionId, setConfirmDeleteSessionId] = useState<
+    string | null
+  >(null);
+  const [deletingSessionId, setDeletingSessionId] = useState<string | null>(
+    null
+  );
 
   // Routine Importer SpringSheet state
   const [importSheetOpen, setImportSheetOpen] = useState(false);
@@ -856,6 +862,37 @@ export default function TreinoPage() {
       setLoading(false);
     }
   }, [router]);
+
+  const handleDeleteSession = async (sessionId: string) => {
+    if (deletingSessionId) return;
+    setDeletingSessionId(sessionId);
+    try {
+      const res = await fetch(`/api/workouts/sessions/${sessionId}`, {
+        method: "DELETE",
+        credentials: "include",
+      });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as {
+          error?: string;
+        };
+        triggerHaptic("error");
+        showApolloError(body.error ?? "Não foi possível apagar o treino.");
+        return;
+      }
+
+      setSessions((prev) => prev.filter((s) => s.id !== sessionId));
+      setConfirmDeleteSessionId((prev) => (prev === sessionId ? null : prev));
+      setDetailSession((prev) => (prev?.id === sessionId ? null : prev));
+      triggerHaptic("confirm");
+      showApolloSuccess("Treino apagado.");
+      void loadWorkoutData();
+    } catch {
+      triggerHaptic("error");
+      showApolloError("Falha de conexão ao apagar treino.");
+    } finally {
+      setDeletingSessionId(null);
+    }
+  };
 
   useEffect(() => {
     void loadWorkoutData();
@@ -1997,26 +2034,38 @@ export default function TreinoPage() {
               sessions.map((session) => {
                 const modality = normalizeWorkoutModality(session.modality);
                 const summary = formatWorkoutSessionSummary(session);
+                const isConfirmingDelete = confirmDeleteSessionId === session.id;
+                const isDeleting = deletingSessionId === session.id;
                 return (
-                  <GroupedRow
+                  <div
                     key={session.id}
-                    onClick={() => setDetailSession(session)}
-                    leading={
+                    className="flex min-h-[52px] w-full items-center gap-2 pr-2 transition-colors duration-150 hover:bg-[var(--surface-3)]"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic("light");
+                        setDetailSession(session);
+                      }}
+                      className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 py-3 pl-4 pr-1 text-left"
+                    >
                       <span
-                        className={`flex h-10 w-10 items-center justify-center rounded-full ${MODALITY_BADGE_CLASSES[modality]}`}
+                        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${MODALITY_BADGE_CLASSES[modality]}`}
                       >
                         <AppIcon name={MODALITY_ICONS[modality]} size={18} />
                       </span>
-                    }
-                    title={session.title}
-                    subtitle={
-                      <span className="font-lcd">
-                        {formatSessionDate(session.startedAt)} ·{" "}
-                        {getModalityLabel(modality)}
-                      </span>
-                    }
-                    trailing={
-                      <div className="text-right">
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-[15px] font-medium leading-snug text-[var(--text-primary)]">
+                          {session.title}
+                        </div>
+                        <div className="mt-0.5 text-[13px] leading-snug text-[var(--text-secondary)]">
+                          <span className="font-lcd">
+                            {formatSessionDate(session.startedAt)} ·{" "}
+                            {getModalityLabel(modality)}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="shrink-0 text-right">
                         <span className="font-lcd block text-[13px] font-bold text-[var(--text-primary)]">
                           {summary.primaryMetric}
                         </span>
@@ -2024,8 +2073,54 @@ export default function TreinoPage() {
                           {summary.secondaryMetric}
                         </span>
                       </div>
-                    }
-                  />
+                    </button>
+
+                    <div className="flex shrink-0 items-center gap-1">
+                      {isConfirmingDelete ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={isDeleting}
+                            aria-label={`Confirmar exclusão de ${session.title}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleDeleteSession(session.id);
+                            }}
+                            className="pressable-touch inline-flex min-h-[44px] cursor-pointer items-center gap-1 rounded-full border border-[var(--status-danger-border)] bg-[var(--status-danger-soft)] px-3 text-[12px] font-semibold text-[var(--status-danger)] active:scale-[0.97] disabled:opacity-60"
+                          >
+                            <AppIcon name="trash" size={13} />
+                            <span>{isDeleting ? "..." : "Apagar?"}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isDeleting}
+                            aria-label="Cancelar exclusão"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              triggerHaptic("light");
+                              setConfirmDeleteSessionId(null);
+                            }}
+                            className="pressable-touch inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--surface-3)] text-[var(--text-secondary)] active:scale-[0.97]"
+                          >
+                            <AppIcon name="close" size={14} />
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          aria-label={`Apagar treino ${session.title}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            triggerHaptic("light");
+                            setConfirmDeleteSessionId(session.id);
+                          }}
+                          className="pressable-touch inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-full text-[var(--text-muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--status-danger)] active:scale-[0.97]"
+                        >
+                          <AppIcon name="trash" size={16} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
                 );
               })
             )}
@@ -2212,7 +2307,10 @@ export default function TreinoPage() {
         return (
           <SpringSheet
             open={Boolean(detailSession)}
-            onClose={() => setDetailSession(null)}
+            onClose={() => {
+              setDetailSession(null);
+              setConfirmDeleteSessionId(null);
+            }}
             initialDetent="medium"
             detents={["medium", "large"]}
             title={detailSession?.title ?? "Resumo do treino"}
@@ -2459,6 +2557,49 @@ export default function TreinoPage() {
                     />
                   </GroupedSection>
                 )}
+
+                <div className="pt-1">
+                  {confirmDeleteSessionId === detailSession.id ? (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={deletingSessionId === detailSession.id}
+                        onClick={() => void handleDeleteSession(detailSession.id)}
+                        className="pressable-touch flex min-h-[48px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-full border border-[var(--status-danger-border)] bg-[var(--status-danger-soft)] px-4 text-[14px] font-semibold text-[var(--status-danger)] active:scale-[0.97] disabled:opacity-60"
+                      >
+                        <AppIcon name="trash" size={16} />
+                        <span>
+                          {deletingSessionId === detailSession.id
+                            ? "Apagando..."
+                            : "Confirmar exclusão"}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={deletingSessionId === detailSession.id}
+                        onClick={() => {
+                          triggerHaptic("light");
+                          setConfirmDeleteSessionId(null);
+                        }}
+                        className="pressable-touch flex min-h-[48px] cursor-pointer items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--surface-2)] px-4 text-[14px] font-semibold text-[var(--text-secondary)] active:scale-[0.97]"
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic("light");
+                        setConfirmDeleteSessionId(detailSession.id);
+                      }}
+                      className="pressable-touch flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 rounded-full border border-[var(--status-danger-border)] bg-[var(--status-danger-soft)]/50 px-4 text-[14px] font-semibold text-[var(--status-danger)] active:scale-[0.97]"
+                    >
+                      <AppIcon name="trash" size={16} />
+                      <span>Excluir treino</span>
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </SpringSheet>

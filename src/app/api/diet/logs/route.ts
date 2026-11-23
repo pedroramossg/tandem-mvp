@@ -22,6 +22,7 @@ import {
   type AtomicStreakCheckInResult,
   type EvaluatedDayCompletion,
 } from "@/lib/streak/engine";
+import { computeOptionMacros } from "@/lib/diet/macro-analyzer";
 import {
   safeEnqueueFeedPostPush,
   safeInvalidateFeedCache,
@@ -37,6 +38,16 @@ const createMealLogSchema = z
     idempotencyKey: z.string().trim().min(1).max(128).optional(),
     shareToFeed: z.boolean().optional().default(false),
     caption: z.string().trim().min(1).max(500).nullable().optional(),
+    macros: z
+      .object({
+        calories: z.number().min(0).max(10000),
+        proteinG: z.number().min(0).max(1000),
+        carbsG: z.number().min(0).max(1000),
+        fatG: z.number().min(0).max(1000),
+        items: z.array(z.string().trim().min(1).max(200)).max(25).optional(),
+      })
+      .nullable()
+      .optional(),
   })
   .strict()
   .refine(
@@ -444,6 +455,8 @@ export async function POST(req: NextRequest) {
       let resolvedSlotId = parsed.data.slotId ?? null;
       const resolvedOptionId = parsed.data.optionId ?? null;
       let optionTitle: string | null = null;
+      let optionItems: string[] | undefined;
+      let optionMacros: ReturnType<typeof computeOptionMacros> = null;
 
       if (resolvedSlotId) {
         const slotRes = await tx.query<{
@@ -490,11 +503,26 @@ export async function POST(req: NextRequest) {
           id: string;
           slot_id: string;
           title: string;
+          items_json: unknown;
+          est_calories: number | null;
+          est_protein_g: number | null;
+          est_carbs_g: number | null;
+          est_fat_g: number | null;
           user_id: string;
           is_active: boolean;
         }>(
           `
-          SELECT mo.id, mo.slot_id, mo.title, dp.user_id, dp.is_active
+          SELECT
+            mo.id,
+            mo.slot_id,
+            mo.title,
+            mo.items_json,
+            mo.est_calories,
+            mo.est_protein_g,
+            mo.est_carbs_g,
+            mo.est_fat_g,
+            dp.user_id,
+            dp.is_active
           FROM meal_options mo
           INNER JOIN meal_slots ms ON ms.id = mo.slot_id
           INNER JOIN diet_plans dp ON dp.id = ms.plan_id
@@ -535,6 +563,17 @@ export async function POST(req: NextRequest) {
         }
         resolvedSlotId = optRow.slot_id;
         optionTitle = optRow.title;
+        optionItems = Array.isArray(optRow.items_json)
+          ? optRow.items_json.map((x) => String(x))
+          : undefined;
+        optionMacros = computeOptionMacros({
+          title: optRow.title,
+          items: optionItems ?? [],
+          estCalories: optRow.est_calories,
+          estProteinG: optRow.est_protein_g,
+          estCarbsG: optRow.est_carbs_g,
+          estFatG: optRow.est_fat_g,
+        });
       }
 
       const customTitle =
@@ -690,6 +729,15 @@ export async function POST(req: NextRequest) {
               slotId: resolvedSlotId,
               optionId: resolvedOptionId,
               isFreeMeal: parsed.data.isFreeMeal,
+              mealTitle: customTitle ?? optionTitle ?? "Refeição",
+              items: parsed.data.macros?.items ?? optionItems,
+              calories:
+                parsed.data.macros?.calories ?? optionMacros?.calories ?? null,
+              proteinG:
+                parsed.data.macros?.proteinG ?? optionMacros?.proteinG ?? null,
+              carbsG:
+                parsed.data.macros?.carbsG ?? optionMacros?.carbsG ?? null,
+              fatG: parsed.data.macros?.fatG ?? optionMacros?.fatG ?? null,
             }),
           ]
         );

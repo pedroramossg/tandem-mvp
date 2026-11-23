@@ -13,6 +13,7 @@ import {
   type FormEvent,
 } from "react";
 import { ApolloMascot } from "@/components/apollo/ApolloMascot";
+import { ShareCardGallerySheet } from "@/components/share/ShareCardGallerySheet";
 import { FeedList } from "@/components/social/FeedList";
 import { AnimatedNumber } from "@/components/ui/AnimatedNumber";
 import { AppIcon, IconSwap } from "@/components/ui/AppIcon";
@@ -20,6 +21,7 @@ import { GroupedSection } from "@/components/ui/GroupedSection";
 import { SkeletonCard } from "@/components/ui/Skeleton";
 import { SpringSheet } from "@/components/ui/SpringSheet";
 import { StickyHeader } from "@/components/ui/StickyHeader";
+import { TandemLogo } from "@/components/ui/TandemLogo";
 import { UserAvatar } from "@/components/ui/UserAvatar";
 import { uploadCouplePhoto } from "@/lib/client/upload-photo";
 import {
@@ -28,6 +30,8 @@ import {
   showApolloThinking,
 } from "@/lib/feedback-hud";
 import { triggerHaptic } from "@/lib/haptics";
+import type { ShareCardPayload } from "@/lib/share/story-card-renderer";
+import { normalizeAvatarRingColor } from "@/lib/theme/appearance";
 import type {
   FeedCommentItem,
   FeedPostClientItem,
@@ -150,13 +154,55 @@ function CircularMetricRing({
 
 interface PodiumParticipant {
   id: string;
-  kind: "me" | "partner" | "apollo";
+  kind: "me" | "partner";
   name: string;
   avatarUrl: string | null;
   currentStreak: number;
   longestStreak: number;
-  score: number;
+  weeklyScore: number;
+  weeklyWorkouts: number;
+  weeklyMeals: number;
+  weeklyWaterMl: number;
+  weeklyWaterDays: number;
+  weekActiveFlags: boolean[];
   isInvitePlaceholder?: boolean;
+}
+
+interface LeaderboardApiParticipant {
+  id?: string;
+  displayName?: string;
+  name?: string;
+  avatarUrl?: string | null;
+  avatarRingColor?: string | null;
+  weeklyScore?: number;
+  score?: number;
+  currentStreak?: number;
+  longestStreak?: number;
+  weeklyWorkouts?: number;
+  workoutsThisWeek?: number;
+  workoutsCount?: number;
+  weeklyMeals?: number;
+  mealsThisWeek?: number;
+  mealsCount?: number;
+  weeklyWaterMl?: number;
+  waterMlThisWeek?: number;
+  weeklyWaterDays?: number;
+  waterDaysThisWeek?: number;
+  weekActiveFlags?: boolean[];
+}
+
+interface LeaderboardApiResponse {
+  paired?: boolean;
+  coupleStreak?: number;
+  apolloBenchmarkScore?: number;
+  apolloGoalScore?: number;
+  me?: LeaderboardApiParticipant | null;
+  partner?: LeaderboardApiParticipant | null;
+  participants?: LeaderboardApiParticipant[];
+}
+
+function toSafeNum(value: unknown, fallback = 0): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
 }
 
 export default function TandemPage() {
@@ -164,6 +210,9 @@ export default function TandemPage() {
   const prefersReducedMotion = Boolean(useReducedMotion());
   const [me, setMe] = useState<MeProfileResponse | null>(null);
   const [today, setToday] = useState<TodaySummaryResponse | null>(null);
+  const [leaderboardData, setLeaderboardData] =
+    useState<LeaderboardApiResponse | null>(null);
+  const [duelShareOpen, setDuelShareOpen] = useState(false);
   const [mainView, setMainView] = useState<TandemMainView>("feed");
   const [items, setItems] = useState<FeedPostClientItem[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
@@ -251,37 +300,46 @@ export default function TandemPage() {
     [router]
   );
 
-  useEffect(() => {
-    let active = true;
-    async function init() {
-      try {
-        const [meRes, todayRes] = await Promise.all([
-          fetch("/api/auth/me", { cache: "no-store" }),
-          fetch("/api/today", { cache: "no-store" }),
-        ]);
+  const loadData = useCallback(async () => {
+    try {
+      const [meRes, todayRes, leaderboardRes] = await Promise.all([
+        fetch("/api/auth/me", { cache: "no-store", credentials: "include" }),
+        fetch("/api/today", { cache: "no-store", credentials: "include" }),
+        fetch("/api/social/leaderboard", {
+          cache: "no-store",
+          credentials: "include",
+        }).catch(() => null),
+      ]);
 
-        if (meRes.status === 401 || todayRes.status === 401) {
-          router.replace("/login");
-          return;
-        }
-
-        if (meRes.ok && active) {
-          const meJson = (await meRes.json()) as MeProfileResponse;
-          setMe(meJson);
-        }
-        if (todayRes.ok && active) {
-          const todayJson = (await todayRes.json()) as TodaySummaryResponse;
-          setToday(todayJson);
-        }
-      } catch {
-        // Ignore transient profile check failure; feed request handles auth
+      if (meRes.status === 401 || todayRes.status === 401) {
+        router.replace("/login");
+        return;
       }
+
+      if (meRes.ok) {
+        const meJson = (await meRes.json()) as MeProfileResponse;
+        setMe(meJson);
+      }
+      if (todayRes.ok) {
+        const todayJson = (await todayRes.json()) as TodaySummaryResponse;
+        setToday(todayJson);
+      }
+      if (leaderboardRes && leaderboardRes.ok) {
+        const lbJson = (await leaderboardRes.json().catch(() => null)) as
+          | LeaderboardApiResponse
+          | null;
+        if (lbJson) {
+          setLeaderboardData(lbJson);
+        }
+      }
+    } catch {
+      // Ignore transient profile check failure; feed request handles auth
     }
-    void init();
-    return () => {
-      active = false;
-    };
   }, [router]);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
 
   useEffect(() => {
     setLoading(true);
@@ -580,6 +638,23 @@ export default function TandemPage() {
   const partner = me?.couple?.partner ?? today?.streak.partner ?? null;
   const partnerName = partner?.displayName ?? null;
   const isPairedCouple = !unpaired && Boolean(me?.couple?.paired && partner);
+  const meRingColor = normalizeAvatarRingColor(
+    (me?.user as { avatarRingColor?: unknown } | undefined)?.avatarRingColor ??
+      leaderboardData?.me?.avatarRingColor ??
+      (today?.user as { avatarRingColor?: unknown } | undefined)
+        ?.avatarRingColor,
+    "mint"
+  );
+  const partnerRingColor = normalizeAvatarRingColor(
+    leaderboardData?.partner?.avatarRingColor ??
+      (
+        me?.couple?.partner as { avatarRingColor?: unknown } | undefined
+      )?.avatarRingColor ??
+      (
+        today?.streak.partner as { avatarRingColor?: unknown } | undefined
+      )?.avatarRingColor,
+    "violet"
+  );
 
   const filteredItems = useMemo(() => {
     if (activeFilter === "all") return items;
@@ -594,143 +669,285 @@ export default function TandemPage() {
   );
 
   const leaderboardStats = useMemo(() => {
-    const totalSlots = today?.diet.totalActiveSlots ?? 0;
-    const loggedSlots = today?.diet.loggedSlotsCount ?? 0;
-    const dietPct =
-      totalSlots > 0
-        ? Math.min(100, Math.round((loggedSlots / totalSlots) * 100))
-        : today?.completion.mealCompleted
-          ? 100
-          : 0;
-
-    const waterGoal = today?.water.goalMl ?? me?.user?.dailyWaterGoalMl ?? 2000;
-    const waterTotal = today?.water.totalMl ?? 0;
-    const waterPct =
-      waterGoal > 0
-        ? Math.min(100, Math.round((waterTotal / waterGoal) * 100))
-        : 0;
-
-    const workoutDone = today?.completion.workoutCompleted ?? false;
-    const workoutPct = workoutDone ? 100 : 0;
-
-    const todayPct = Math.round((dietPct + waterPct + workoutPct) / 3);
-
     const weekDays = today?.streak.weekDays ?? [];
-    const myWeekCount = weekDays.filter((d) => d.meCompleted).length;
-    const partnerWeekCount = weekDays.filter((d) => d.partnerCompleted).length;
-    const weekPct = Math.round((myWeekCount / 7) * 100);
+    const myWeekDaysCount = weekDays.filter((d) => d.meCompleted).length;
+    const partnerWeekDaysCount = weekDays.filter(
+      (d) => d.partnerCompleted
+    ).length;
 
-    const myStreak = today?.streak.me.currentStreak ?? 0;
-    const myLongest = today?.streak.me.longestStreak ?? 0;
-    const partnerStreak = today?.streak.partner?.currentStreak ?? 0;
-    const partnerLongest = today?.streak.partner?.longestStreak ?? 0;
-    const coupleStreak =
-      today?.streak.coupleStreak ?? me?.couple?.coupleStreak ?? 0;
+    const myFallbackFlags =
+      weekDays.length === 7
+        ? weekDays.map((d) => d.meCompleted)
+        : [false, false, false, false, false, false, false];
+    const partnerFallbackFlags =
+      weekDays.length === 7
+        ? weekDays.map((d) => d.partnerCompleted)
+        : [false, false, false, false, false, false, false];
 
-    const myScore = myStreak * 10 + todayPct;
-    const partnerTodayPace = today?.streak.partner?.completedToday
-      ? 100
-      : Math.round((partnerWeekCount / 7) * 100);
-    const partnerScore = today?.streak.partner
-      ? partnerStreak * 10 + partnerTodayPace
-      : 0;
+    const meId = me?.user?.id ?? today?.user.id ?? "me";
+    const partnerId = partner?.id ?? today?.streak.partner?.id ?? null;
 
-    // Apollo Coach baseline weekly pace benchmark
-    const apolloDays = Math.max(5, Math.min(7, coupleStreak + 2));
-    const apolloScore = apolloDays * 10 + 80;
+    const lbParticipants = Array.isArray(leaderboardData?.participants)
+      ? leaderboardData.participants
+      : [];
+    const lbMe =
+      leaderboardData?.me ??
+      lbParticipants.find((p) => p.id && p.id === meId) ??
+      lbParticipants[0] ??
+      null;
+    const lbPartner =
+      leaderboardData?.partner ??
+      (partnerId
+        ? lbParticipants.find((p) => p.id && p.id === partnerId)
+        : lbParticipants.find((p) => p.id && p.id !== meId)) ??
+      null;
 
-    const rawParticipants: PodiumParticipant[] = [
-      {
-        id: me?.user?.id ?? "me",
-        kind: "me",
-        name:
-          me?.user?.displayName?.split(" ")[0] ??
-          today?.user.displayName?.split(" ")[0] ??
-          "Você",
-        avatarUrl: me?.user?.avatarUrl ?? today?.user.avatarUrl ?? null,
-        currentStreak: myStreak,
-        longestStreak: myLongest,
-        score: myScore,
-      },
-      today?.streak.partner
-        ? {
-            id: today.streak.partner.id,
-            kind: "partner",
-            name: today.streak.partner.displayName.split(" ")[0] || "Seu Par",
-            avatarUrl: today.streak.partner.avatarUrl,
-            currentStreak: partnerStreak,
-            longestStreak: partnerLongest,
-            score: partnerScore,
+    const myStreak = toSafeNum(
+      lbMe?.currentStreak,
+      today?.streak.me.currentStreak ?? 0
+    );
+    const myLongest = toSafeNum(
+      lbMe?.longestStreak,
+      today?.streak.me.longestStreak ?? 0
+    );
+    const partnerStreak = toSafeNum(
+      lbPartner?.currentStreak,
+      today?.streak.partner?.currentStreak ?? 0
+    );
+    const partnerLongest = toSafeNum(
+      lbPartner?.longestStreak,
+      today?.streak.partner?.longestStreak ?? 0
+    );
+    const coupleStreak = toSafeNum(
+      leaderboardData?.coupleStreak,
+      today?.streak.coupleStreak ?? me?.couple?.coupleStreak ?? 0
+    );
+
+    const myWorkouts = toSafeNum(
+      lbMe?.weeklyWorkouts ?? lbMe?.workoutsThisWeek ?? lbMe?.workoutsCount,
+      (today?.completion.workoutCompleted ? 1 : 0) +
+        Math.max(0, myWeekDaysCount - (today?.completion.workoutCompleted ? 1 : 0))
+    );
+    const partnerWorkouts = toSafeNum(
+      lbPartner?.weeklyWorkouts ??
+        lbPartner?.workoutsThisWeek ??
+        lbPartner?.workoutsCount,
+      (today?.workout.partnerWorkoutsToday ?? 0) +
+        Math.max(0, partnerWeekDaysCount)
+    );
+
+    const myMeals = toSafeNum(
+      lbMe?.weeklyMeals ?? lbMe?.mealsThisWeek ?? lbMe?.mealsCount,
+      today?.diet.loggedSlotsCount ?? 0
+    );
+    const partnerMeals = toSafeNum(
+      lbPartner?.weeklyMeals ??
+        lbPartner?.mealsThisWeek ??
+        lbPartner?.mealsCount,
+      0
+    );
+
+    const myWaterMl = toSafeNum(
+      lbMe?.weeklyWaterMl ?? lbMe?.waterMlThisWeek,
+      today?.water.totalMl ?? 0
+    );
+    const partnerWaterMl = toSafeNum(
+      lbPartner?.weeklyWaterMl ?? lbPartner?.waterMlThisWeek,
+      0
+    );
+    const myWaterDays = toSafeNum(
+      lbMe?.weeklyWaterDays ?? lbMe?.waterDaysThisWeek,
+      (today?.water.totalMl ?? 0) >=
+        (today?.water.goalMl ?? me?.user?.dailyWaterGoalMl ?? 2000)
+        ? 1
+        : 0
+    );
+    const partnerWaterDays = toSafeNum(
+      lbPartner?.weeklyWaterDays ?? lbPartner?.waterDaysThisWeek,
+      0
+    );
+
+    const myScore = toSafeNum(
+      lbMe?.weeklyScore ?? lbMe?.score,
+      myStreak * 15 + myWorkouts * 20 + myWeekDaysCount * 10
+    );
+    const partnerScore = toSafeNum(
+      lbPartner?.weeklyScore ?? lbPartner?.score,
+      partner || lbPartner
+        ? partnerStreak * 15 + partnerWorkouts * 20 + partnerWeekDaysCount * 10
+        : 0
+    );
+
+    const myFlags =
+      Array.isArray(lbMe?.weekActiveFlags) && lbMe.weekActiveFlags.length === 7
+        ? lbMe.weekActiveFlags
+        : myFallbackFlags;
+    const partnerFlags =
+      Array.isArray(lbPartner?.weekActiveFlags) &&
+      lbPartner.weekActiveFlags.length === 7
+        ? lbPartner.weekActiveFlags
+        : partnerFallbackFlags;
+
+    const myFirstName =
+      lbMe?.displayName?.split(" ")[0] ??
+      lbMe?.name?.split(" ")[0] ??
+      me?.user?.displayName?.split(" ")[0] ??
+      today?.user.displayName?.split(" ")[0] ??
+      "Você";
+    const partnerFirstName =
+      lbPartner?.displayName?.split(" ")[0] ??
+      lbPartner?.name?.split(" ")[0] ??
+      partner?.displayName?.split(" ")[0] ??
+      "Seu Par";
+
+    const meParticipant: PodiumParticipant = {
+      id: lbMe?.id ?? meId,
+      kind: "me",
+      name: myFirstName,
+      avatarUrl:
+        lbMe?.avatarUrl ?? me?.user?.avatarUrl ?? today?.user.avatarUrl ?? null,
+      currentStreak: myStreak,
+      longestStreak: myLongest,
+      weeklyScore: myScore,
+      weeklyWorkouts: myWorkouts,
+      weeklyMeals: myMeals,
+      weeklyWaterMl: myWaterMl,
+      weeklyWaterDays: myWaterDays,
+      weekActiveFlags: myFlags,
+    };
+
+    const hasPartner = Boolean(
+      (leaderboardData?.paired ?? isPairedCouple) && (partner || lbPartner)
+    );
+
+    const partnerParticipant: PodiumParticipant = hasPartner
+      ? {
+          id: lbPartner?.id ?? partnerId ?? "partner",
+          kind: "partner",
+          name: partnerFirstName,
+          avatarUrl: lbPartner?.avatarUrl ?? partner?.avatarUrl ?? null,
+          currentStreak: partnerStreak,
+          longestStreak: partnerLongest,
+          weeklyScore: partnerScore,
+          weeklyWorkouts: partnerWorkouts,
+          weeklyMeals: partnerMeals,
+          weeklyWaterMl: partnerWaterMl,
+          weeklyWaterDays: partnerWaterDays,
+          weekActiveFlags: partnerFlags,
+        }
+      : {
+          id: "partner-invite",
+          kind: "partner",
+          name: "Convidar par",
+          avatarUrl: null,
+          currentStreak: 0,
+          longestStreak: 0,
+          weeklyScore: 0,
+          weeklyWorkouts: 0,
+          weeklyMeals: 0,
+          weeklyWaterMl: 0,
+          weeklyWaterDays: 0,
+          weekActiveFlags: [false, false, false, false, false, false, false],
+          isInvitePlaceholder: true,
+        };
+
+    const ranked: PodiumParticipant[] = hasPartner
+      ? [meParticipant, partnerParticipant].sort((a, b) => {
+          if (b.weeklyScore !== a.weeklyScore) {
+            return b.weeklyScore - a.weeklyScore;
           }
-        : {
-            id: "partner-invite",
-            kind: "partner",
-            name: "Convide seu par",
-            avatarUrl: partner?.avatarUrl ?? null,
-            currentStreak: 0,
-            longestStreak: 0,
-            score: 0,
-            isInvitePlaceholder: true,
-          },
-      {
-        id: "apollo-coach",
-        kind: "apollo",
-        name: "Apollo Coach",
-        avatarUrl: null,
-        currentStreak: apolloDays,
-        longestStreak: 21,
-        score: apolloScore,
-      },
-    ];
+          if (b.currentStreak !== a.currentStreak) {
+            return b.currentStreak - a.currentStreak;
+          }
+          if (b.weeklyWorkouts !== a.weeklyWorkouts) {
+            return b.weeklyWorkouts - a.weeklyWorkouts;
+          }
+          return a.kind === "me" ? -1 : 1;
+        })
+      : [meParticipant, partnerParticipant];
 
-    const ranked = [...rawParticipants].sort((a, b) => {
-      if (b.score !== a.score) return b.score - a.score;
-      if (b.currentStreak !== a.currentStreak) {
-        return b.currentStreak - a.currentStreak;
-      }
-      if (a.kind === "me") return -1;
-      if (b.kind === "me") return 1;
-      return 0;
-    });
-
-    const recordTarget = Math.max(7, myLongest, partnerLongest);
-    const recordPct = Math.min(
-      100,
-      Math.round((myLongest / recordTarget) * 100)
+    const apolloBenchmarkScore = toSafeNum(
+      leaderboardData?.apolloBenchmarkScore ?? leaderboardData?.apolloGoalScore,
+      100
     );
 
     return {
       ranked,
-      dietPct,
-      loggedSlots,
-      totalSlots,
-      waterPct,
-      waterTotal,
-      waterGoal,
-      myWeekCount,
-      partnerWeekCount,
-      weekPct,
-      myLongest,
-      partnerLongest,
-      recordPct,
+      hasPartner,
+      me: meParticipant,
+      partner: partnerParticipant,
       coupleStreak,
+      apolloBenchmarkScore,
     };
-  }, [me, partner?.avatarUrl, today]);
+  }, [isPairedCouple, leaderboardData, me, partner, today]);
 
-  // Visual podium order: [2º left, 1º center, 3º right]
-  const podiumSlots = useMemo(() => {
-    const [first, second, third] = leaderboardStats.ranked;
-    return [
-      { rank: 2 as const, participant: second },
-      { rank: 1 as const, participant: first },
-      { rank: 3 as const, participant: third },
-    ];
-  }, [leaderboardStats.ranked]);
+  const duelSharePayload: ShareCardPayload = useMemo(() => {
+    const now = new Date();
+    const dateLabel = new Intl.DateTimeFormat("pt-BR", {
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+    }).format(now);
+    const weekdayLabel = new Intl.DateTimeFormat("pt-BR", {
+      weekday: "long",
+    }).format(now);
+
+    const meStats = leaderboardStats.me;
+    const partnerStats = leaderboardStats.partner;
+    const hasPartner = leaderboardStats.hasPartner;
+
+    return {
+      kind: "streak",
+      title: hasPartner
+        ? `${meStats.name} ${meStats.weeklyScore} × ${partnerStats.weeklyScore} ${partnerStats.name}`
+        : `${meStats.name} · ${meStats.weeklyScore} pts`,
+      subtitle: hasPartner
+        ? `${meStats.weeklyWorkouts} vs ${partnerStats.weeklyWorkouts} treinos · Duelo semanal`
+        : `${meStats.weeklyWorkouts} treinos · Meta semanal Tandem`,
+      dateLabel,
+      weekdayLabel,
+      heroValue: `${
+        leaderboardStats.coupleStreak > 0
+          ? leaderboardStats.coupleStreak
+          : meStats.currentStreak
+      }`,
+      heroUnit:
+        leaderboardStats.coupleStreak > 0
+          ? "dias em dupla"
+          : "dias de sequência",
+      metrics: hasPartner
+        ? [
+            { label: meStats.name, value: `${meStats.weeklyScore} pts` },
+            {
+              label: partnerStats.name,
+              value: `${partnerStats.weeklyScore} pts`,
+            },
+            {
+              label: "Treinos",
+              value: `${meStats.weeklyWorkouts}×${partnerStats.weeklyWorkouts}`,
+            },
+            { label: "Dupla", value: `${leaderboardStats.coupleStreak}d` },
+          ]
+        : [
+            { label: "Pontos", value: `${meStats.weeklyScore}` },
+            { label: "Treinos", value: `${meStats.weeklyWorkouts}` },
+            { label: "Sequência", value: `${meStats.currentStreak}d` },
+          ],
+      streakDays: meStats.currentStreak,
+      coupleStreak:
+        leaderboardStats.coupleStreak > 0
+          ? leaderboardStats.coupleStreak
+          : undefined,
+      weekActiveFlags: meStats.weekActiveFlags,
+    };
+  }, [leaderboardStats]);
 
   return (
     <div>
       <StickyHeader
         title="Tandem"
+        titleNode={<TandemLogo height={26} animated />}
+        condensedTitleNode={<TandemLogo height={18} animated />}
         subtitle={
           partnerName ? `Você e ${partnerName}` : "Feed privado do casal"
         }
@@ -746,6 +963,7 @@ export default function TandemPage() {
                 src={me.user.avatarUrl}
                 name={me.user.displayName}
                 size={34}
+                ring={meRingColor}
               />
             ) : (
               <AppIcon name="settings" size={20} />
@@ -812,12 +1030,12 @@ export default function TandemPage() {
 
         {mainView === "leaderboard" ? (
           <div className="space-y-4">
-            {/* 3-Column Elevated Glass Podium (2º | 1º | 3º) */}
+            {/* Couple Ranking Cards + Real Weekly Scoring */}
             <section
-              aria-label="Pódio semanal do casal"
-              className="opal-ambient-card overflow-hidden px-4 pt-5 pb-4"
+              aria-label="Ranking semanal do casal"
+              className="opal-ambient-card space-y-4 overflow-hidden px-4 pt-5 pb-4"
             >
-              <div className="mb-4 flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <span className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--accent-mint-text)]">
                     Ritmo Tandem
@@ -826,59 +1044,56 @@ export default function TandemPage() {
                     Ranking da semana
                   </h2>
                 </div>
-                <span className="font-lcd inline-flex items-center gap-1 rounded-full border border-[var(--accent-mint-border)] bg-[var(--accent-mint-soft)] px-3 py-1 text-[12px] font-semibold text-[var(--accent-mint-text)]">
-                  <AppIcon name="flame" filled size={13} />
-                  <AnimatedNumber value={leaderboardStats.coupleStreak} />d
-                  dupla
-                </span>
+                <div className="flex items-center gap-1.5">
+                  <span className="font-lcd inline-flex items-center gap-1 rounded-full border border-[var(--accent-mint-border)] bg-[var(--accent-mint-soft)] px-3 py-1 text-[12px] font-semibold text-[var(--accent-mint-text)]">
+                    <AppIcon name="flame" filled size={13} />
+                    <AnimatedNumber value={leaderboardStats.coupleStreak} />d
+                    dupla
+                  </span>
+                </div>
               </div>
 
-              <div className="grid grid-cols-3 items-end gap-2.5 pt-2">
-                {podiumSlots.map(({ rank, participant }, idx) => {
-                  if (!participant) return null;
+              <div className="grid grid-cols-2 gap-3">
+                {leaderboardStats.ranked.map((participant, idx) => {
+                  const rank = idx + 1;
                   const isFirst = rank === 1;
-                  const isSecond = rank === 2;
-                  const pedestalHeightClass = isFirst
-                    ? "h-[132px]"
-                    : isSecond
-                      ? "h-[102px]"
-                      : "h-[82px]";
-                  const pedestalGlassClass = isFirst
-                    ? "border-[var(--accent-mint-border)] bg-gradient-to-b from-[var(--accent-mint-soft)] via-[var(--surface-2)] to-[var(--surface-1)]"
-                    : isSecond
-                      ? "border-[var(--border-hairline-strong)] bg-gradient-to-b from-[var(--accent-violet-soft)] via-[var(--surface-2)] to-[var(--surface-1)]"
-                      : "border-[var(--border-hairline)] bg-gradient-to-b from-[var(--surface-3)] to-[var(--surface-1)]";
-
                   return (
-                    <div
+                    <motion.div
                       key={participant.id}
-                      className="flex min-w-0 flex-col items-center gap-2"
-                    >
-                      <div className="flex flex-col items-center gap-1.5 text-center">
-                        {participant.kind === "apollo" ? (
-                          <span className="inline-flex h-[46px] w-[46px] items-center justify-center rounded-full border border-[var(--accent-peach)]/40 bg-[var(--accent-peach-soft)]">
-                            <ApolloMascot state="fire" size={46} decorative />
-                          </span>
-                        ) : (
-                          <UserAvatar
-                            src={participant.avatarUrl}
-                            name={participant.name}
-                            size={46}
-                            ring={
-                              participant.kind === "me"
-                                ? "mint"
-                                : participant.isInvitePlaceholder
-                                  ? "none"
-                                  : "violet"
+                      initial={
+                        prefersReducedMotion
+                          ? false
+                          : { opacity: 0, y: 14, scale: 0.97 }
+                      }
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      transition={
+                        prefersReducedMotion
+                          ? { duration: 0 }
+                          : {
+                              type: "spring",
+                              stiffness: 340,
+                              damping: 26,
+                              delay: idx * 0.06,
                             }
-                          />
-                        )}
-
-                        <span className="max-w-[96px] truncate text-[12px] font-bold text-[var(--text-primary)]">
-                          {participant.name}
+                      }
+                      className={`glass-surface relative flex min-w-0 flex-col items-center justify-between gap-2.5 rounded-[22px] border p-3.5 text-center ${
+                        isFirst && !participant.isInvitePlaceholder
+                          ? "border-[var(--accent-mint-border)] bg-gradient-to-b from-[var(--accent-mint-soft)] via-[var(--surface-2)] to-[var(--surface-1)]"
+                          : "border-[var(--border-hairline)] bg-[var(--surface-2)]"
+                      }`}
+                    >
+                      <div className="flex w-full items-center justify-between gap-1">
+                        <span
+                          className={`font-lcd rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                            isFirst && !participant.isInvitePlaceholder
+                              ? "bg-[var(--accent-solid-bg)] text-[var(--accent-solid-fg)]"
+                              : "bg-[var(--surface-3)] text-[var(--text-primary)]"
+                          }`}
+                        >
+                          {rank}º
                         </span>
 
-                        <span className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-3)] px-2 py-0.5 text-[10px] font-semibold text-[var(--text-secondary)]">
+                        <span className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-3)] px-2 py-0.5 text-[11px] font-semibold text-[var(--text-secondary)]">
                           <AppIcon
                             name="flame"
                             filled={participant.currentStreak > 0}
@@ -889,159 +1104,241 @@ export default function TandemPage() {
                                 : "text-[var(--accent-peach)]"
                             }
                           />
-                          <span>{participant.currentStreak} dias</span>
+                          <span className="font-lcd">
+                            {participant.currentStreak}d
+                          </span>
                         </span>
                       </div>
 
-                      <motion.div
-                        initial={
-                          prefersReducedMotion
-                            ? false
-                            : { opacity: 0, y: 20, scaleY: 0.72 }
+                      <UserAvatar
+                        src={participant.avatarUrl}
+                        name={participant.name}
+                        size={52}
+                        ring={
+                          participant.isInvitePlaceholder
+                            ? "none"
+                            : participant.kind === "me"
+                              ? meRingColor
+                              : partnerRingColor
                         }
-                        animate={{ opacity: 1, y: 0, scaleY: 1 }}
-                        transition={
-                          prefersReducedMotion
-                            ? { duration: 0 }
-                            : {
-                                type: "spring",
-                                stiffness: 320,
-                                damping: 26,
-                                delay: idx * 0.06,
-                              }
-                        }
-                        style={{ transformOrigin: "bottom" }}
-                        className={`glass-surface flex w-full flex-col items-center justify-between rounded-t-[20px] rounded-b-xl border p-2.5 ${pedestalHeightClass} ${pedestalGlassClass}`}
-                      >
-                        <span
-                          className={`font-lcd rounded-full px-2 py-0.5 text-[11px] font-bold ${
-                            isFirst
-                              ? "bg-[var(--accent-solid-bg)] text-[var(--accent-solid-fg)]"
-                              : "bg-[var(--surface-3)] text-[var(--text-primary)]"
-                          }`}
-                        >
-                          {rank}º
+                      />
+
+                      <div className="min-w-0 w-full">
+                        <span className="block truncate text-[14px] font-bold text-[var(--text-primary)]">
+                          {participant.name}
                         </span>
 
                         {participant.isInvitePlaceholder ? (
                           <Link
                             href="/perfil"
                             onClick={() => triggerHaptic("light")}
-                            className="inline-flex min-h-[44px] items-center text-center text-[11px] font-semibold text-[var(--accent-mint-text)] underline-offset-2 hover:underline"
+                            className="mt-2 inline-flex min-h-[44px] w-full items-center justify-center rounded-full border border-[var(--accent-mint-border)] bg-[var(--accent-mint-soft)] px-3 text-[12px] font-semibold text-[var(--accent-mint-text)]"
                           >
-                            Convidar
+                            Convidar par
                           </Link>
                         ) : (
-                          <div className="text-center">
-                            <span className="font-lcd block text-[15px] font-bold text-[var(--text-primary)]">
-                              <AnimatedNumber value={participant.score} />
+                          <>
+                            <div className="mt-1 flex items-baseline justify-center gap-1">
+                              <span className="font-lcd text-[24px] font-extrabold tracking-tight text-[var(--text-primary)]">
+                                <AnimatedNumber value={participant.weeklyScore} />
+                              </span>
+                              <span className="text-[11px] font-semibold text-[var(--text-muted)]">
+                                pts
+                              </span>
+                            </div>
+                            <span className="font-lcd mt-1 inline-flex items-center gap-1 rounded-full bg-[var(--surface-3)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
+                              <AppIcon name="dumbbell" size={11} />
+                              <span>
+                                {participant.weeklyWorkouts}{" "}
+                                {participant.weeklyWorkouts === 1
+                                  ? "treino"
+                                  : "treinos"}
+                              </span>
                             </span>
-                            <span className="block text-[10px] font-medium text-[var(--text-muted)]">
-                              pts
-                            </span>
-                          </div>
+                          </>
                         )}
-                      </motion.div>
-                    </div>
+                      </div>
+                    </motion.div>
                   );
                 })}
               </div>
+
+              <motion.button
+                type="button"
+                whileTap={prefersReducedMotion ? undefined : { scale: 0.97 }}
+                onClick={() => {
+                  triggerHaptic("light");
+                  setDuelShareOpen(true);
+                }}
+                className="pressable-touch flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-full border border-[var(--accent-mint-border)] bg-[var(--accent-mint-soft)] px-4 text-[13px] font-semibold text-[var(--accent-mint-text)]"
+              >
+                <AppIcon name="share" size={15} />
+                <span>Compartilhar Duelo (.PNG)</span>
+              </motion.button>
             </section>
 
-            {/* Ranked Breakdown List with Circular SVG Progress Rings */}
-            <GroupedSection title="Comparativo de consistência">
-              <div className="flex items-center justify-between gap-3 px-4 py-3.5">
-                <div className="flex min-w-0 items-center gap-3">
-                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--accent-mint-soft)] text-[var(--accent-mint-text)]">
-                    <AppIcon name="utensils" size={18} />
-                  </span>
-                  <div className="min-w-0">
-                    <span className="block truncate text-[15px] font-semibold text-[var(--text-primary)]">
-                      Dieta hoje
-                    </span>
-                    <span className="font-lcd block text-[12px] text-[var(--text-secondary)]">
-                      {leaderboardStats.totalSlots > 0
-                        ? `${leaderboardStats.loggedSlots}/${leaderboardStats.totalSlots} refeições registradas`
-                        : "Sem plano alimentar ativo"}
-                    </span>
-                  </div>
-                </div>
-                <CircularMetricRing
-                  percent={leaderboardStats.dietPct}
-                  tone="mint"
-                  prefersReducedMotion={prefersReducedMotion}
-                />
-              </div>
+            {/* Real Head-to-Head Consistency Comparison */}
+            <GroupedSection title="Comparativo de Consistência">
+              {(
+                [
+                  {
+                    key: "workouts",
+                    label: "Treinos na semana",
+                    icon: "dumbbell" as const,
+                    tone: "mint" as const,
+                    meVal: leaderboardStats.me.weeklyWorkouts,
+                    partnerVal: leaderboardStats.partner.weeklyWorkouts,
+                    unit: "",
+                    target: Math.max(
+                      5,
+                      leaderboardStats.me.weeklyWorkouts,
+                      leaderboardStats.partner.weeklyWorkouts
+                    ),
+                  },
+                  {
+                    key: "meals",
+                    label: "Refeições na semana",
+                    icon: "utensils" as const,
+                    tone: "mint" as const,
+                    meVal: leaderboardStats.me.weeklyMeals,
+                    partnerVal: leaderboardStats.partner.weeklyMeals,
+                    unit: "",
+                    target: Math.max(
+                      14,
+                      leaderboardStats.me.weeklyMeals,
+                      leaderboardStats.partner.weeklyMeals
+                    ),
+                  },
+                  {
+                    key: "water",
+                    label: "Água na semana",
+                    icon: "drop" as const,
+                    tone: "violet" as const,
+                    meVal:
+                      leaderboardStats.me.weeklyWaterMl > 0
+                        ? Math.round((leaderboardStats.me.weeklyWaterMl / 1000) * 10) /
+                          10
+                        : leaderboardStats.me.weeklyWaterDays,
+                    partnerVal:
+                      leaderboardStats.partner.weeklyWaterMl > 0
+                        ? Math.round(
+                            (leaderboardStats.partner.weeklyWaterMl / 1000) * 10
+                          ) / 10
+                        : leaderboardStats.partner.weeklyWaterDays,
+                    unit:
+                      leaderboardStats.me.weeklyWaterMl > 0 ||
+                      leaderboardStats.partner.weeklyWaterMl > 0
+                        ? "L"
+                        : "d",
+                    target:
+                      leaderboardStats.me.weeklyWaterMl > 0 ||
+                      leaderboardStats.partner.weeklyWaterMl > 0
+                        ? Math.max(
+                            14,
+                            leaderboardStats.me.weeklyWaterMl / 1000,
+                            leaderboardStats.partner.weeklyWaterMl / 1000
+                          )
+                        : 7,
+                  },
+                  {
+                    key: "streak",
+                    label: "Sequência ativa",
+                    icon: "flame" as const,
+                    tone: "peach" as const,
+                    meVal: leaderboardStats.me.currentStreak,
+                    partnerVal: leaderboardStats.partner.currentStreak,
+                    unit: "d",
+                    target: Math.max(
+                      7,
+                      leaderboardStats.me.currentStreak,
+                      leaderboardStats.partner.currentStreak
+                    ),
+                  },
+                  {
+                    key: "record",
+                    label: "Recorde pessoal",
+                    icon: "trendUp" as const,
+                    tone: "mint" as const,
+                    meVal: leaderboardStats.me.longestStreak,
+                    partnerVal: leaderboardStats.partner.longestStreak,
+                    unit: "d",
+                    target: Math.max(
+                      7,
+                      leaderboardStats.me.longestStreak,
+                      leaderboardStats.partner.longestStreak
+                    ),
+                  },
+                ] as const
+              ).map((row) => {
+                const mePct = Math.min(
+                  100,
+                  Math.round((row.meVal / Math.max(1, row.target)) * 100)
+                );
+                const partnerPct = Math.min(
+                  100,
+                  Math.round((row.partnerVal / Math.max(1, row.target)) * 100)
+                );
+                const iconBg =
+                  row.tone === "violet"
+                    ? "bg-[var(--accent-violet-soft)] text-[var(--accent-violet)]"
+                    : row.tone === "peach"
+                      ? "bg-[var(--accent-peach-soft)] text-[var(--accent-peach)]"
+                      : "bg-[var(--accent-mint-soft)] text-[var(--accent-mint-text)]";
 
-              <div className="flex items-center justify-between gap-3 px-4 py-3.5">
-                <div className="flex min-w-0 items-center gap-3">
-                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--accent-violet-soft)] text-[var(--accent-violet)]">
-                    <AppIcon name="drop" filled size={18} />
-                  </span>
-                  <div className="min-w-0">
-                    <span className="block truncate text-[15px] font-semibold text-[var(--text-primary)]">
-                      Hidratação
-                    </span>
-                    <span className="font-lcd block text-[12px] text-[var(--text-secondary)]">
-                      {leaderboardStats.waterTotal} /{" "}
-                      {leaderboardStats.waterGoal} ml
-                    </span>
+                return (
+                  <div
+                    key={row.key}
+                    className="flex items-center justify-between gap-3 px-4 py-3.5"
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-3">
+                      <span
+                        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${iconBg}`}
+                      >
+                        <AppIcon
+                          name={row.icon}
+                          filled={row.icon === "flame" || row.icon === "drop"}
+                          size={18}
+                        />
+                      </span>
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="truncate text-[14px] font-semibold text-[var(--text-primary)]">
+                            {row.label}
+                          </span>
+                          <span className="font-lcd shrink-0 text-[12px] text-[var(--text-secondary)]">
+                            {leaderboardStats.me.name}: {row.meVal}
+                            {row.unit}
+                            {leaderboardStats.hasPartner
+                              ? ` · ${leaderboardStats.partner.name}: ${row.partnerVal}${row.unit}`
+                              : ""}
+                          </span>
+                        </div>
+                        <div className="space-y-1">
+                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-3)]">
+                            <div
+                              className="h-full rounded-full bg-[var(--accent-mint)]"
+                              style={{ width: `${mePct}%` }}
+                            />
+                          </div>
+                          {leaderboardStats.hasPartner && (
+                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-3)]">
+                              <div
+                                className="h-full rounded-full bg-[var(--accent-violet)]"
+                                style={{ width: `${partnerPct}%` }}
+                              />
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                    <CircularMetricRing
+                      percent={mePct}
+                      tone={row.tone}
+                      prefersReducedMotion={prefersReducedMotion}
+                    />
                   </div>
-                </div>
-                <CircularMetricRing
-                  percent={leaderboardStats.waterPct}
-                  tone="violet"
-                  prefersReducedMotion={prefersReducedMotion}
-                />
-              </div>
-
-              <div className="flex items-center justify-between gap-3 px-4 py-3.5">
-                <div className="flex min-w-0 items-center gap-3">
-                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--accent-peach-soft)] text-[var(--accent-peach)]">
-                    <AppIcon name="calendar" size={18} />
-                  </span>
-                  <div className="min-w-0">
-                    <span className="block truncate text-[15px] font-semibold text-[var(--text-primary)]">
-                      Sequência da semana
-                    </span>
-                    <span className="font-lcd block text-[12px] text-[var(--text-secondary)]">
-                      Você {leaderboardStats.myWeekCount}/7 dias
-                      {partner
-                        ? ` · ${partnerName?.split(" ")[0] ?? "Par"} ${leaderboardStats.partnerWeekCount}/7`
-                        : ""}
-                    </span>
-                  </div>
-                </div>
-                <CircularMetricRing
-                  percent={leaderboardStats.weekPct}
-                  tone="peach"
-                  prefersReducedMotion={prefersReducedMotion}
-                />
-              </div>
-
-              <div className="flex items-center justify-between gap-3 px-4 py-3.5">
-                <div className="flex min-w-0 items-center gap-3">
-                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--accent-mint-soft)] text-[var(--accent-mint-text)]">
-                    <AppIcon name="flame" filled size={18} />
-                  </span>
-                  <div className="min-w-0">
-                    <span className="block truncate text-[15px] font-semibold text-[var(--text-primary)]">
-                      Recorde pessoal
-                    </span>
-                    <span className="font-lcd block text-[12px] text-[var(--text-secondary)]">
-                      Melhor marca: {leaderboardStats.myLongest} dias
-                      {partner
-                        ? ` · Par: ${leaderboardStats.partnerLongest} dias`
-                        : ""}
-                    </span>
-                  </div>
-                </div>
-                <CircularMetricRing
-                  percent={leaderboardStats.recordPct}
-                  tone="mint"
-                  prefersReducedMotion={prefersReducedMotion}
-                />
-              </div>
+                );
+              })}
             </GroupedSection>
           </div>
         ) : unpaired ? (
@@ -1080,7 +1377,7 @@ export default function TandemPage() {
                       src={me?.user?.avatarUrl}
                       name={me?.user?.displayName}
                       size={50}
-                      ring="mint"
+                      ring={meRingColor}
                     />
                     <span className="max-w-[64px] truncate text-[11px] font-semibold text-[var(--text-primary)]">
                       {me?.user?.displayName?.split(" ")[0] ?? "Você"}
@@ -1095,7 +1392,7 @@ export default function TandemPage() {
                       src={partner?.avatarUrl}
                       name={partner?.displayName}
                       size={50}
-                      ring="violet"
+                      ring={partnerRingColor}
                     />
                     <span className="max-w-[64px] truncate text-[11px] font-semibold text-[var(--text-primary)]">
                       {partnerName?.split(" ")[0] ?? "Par"}
@@ -1136,6 +1433,7 @@ export default function TandemPage() {
                 src={me?.user?.avatarUrl}
                 name={me?.user?.displayName}
                 size={36}
+                ring={meRingColor}
               />
               <button
                 type="button"
@@ -1344,6 +1642,12 @@ export default function TandemPage() {
           </div>
         </form>
       </SpringSheet>
+
+      <ShareCardGallerySheet
+        open={duelShareOpen}
+        onClose={() => setDuelShareOpen(false)}
+        payload={duelSharePayload}
+      />
     </div>
   );
 }

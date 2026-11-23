@@ -37,6 +37,7 @@ export interface SpringSheetProps {
   initialDetent?: SheetDetent;
   detents?: SheetDetent[];
   headerAction?: ReactNode;
+  zIndexClass?: string;
   children: ReactNode;
 }
 
@@ -48,6 +49,7 @@ export function SpringSheet({
   initialDetent = "medium",
   detents = ["medium", "large"],
   headerAction,
+  zIndexClass = "z-50",
   children,
 }: SpringSheetProps) {
   const titleId = useId();
@@ -339,7 +341,7 @@ export function SpringSheet({
     <AnimatePresence>
       {open && (
         <div
-          className="fixed inset-0 z-50"
+          className={`fixed inset-0 ${zIndexClass}`}
           role="dialog"
           aria-modal="true"
           aria-labelledby={title ? titleId : undefined}

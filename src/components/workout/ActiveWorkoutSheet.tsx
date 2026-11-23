@@ -11,10 +11,15 @@ import {
   type ChangeEvent,
 } from "react";
 import { ApolloMascot } from "@/components/apollo/ApolloMascot";
+import SlingSlider from "@/components/pinui/SlingSlider";
 import { AppIcon, type AppIconName } from "@/components/ui/AppIcon";
 import { GroupedSection } from "@/components/ui/GroupedSection";
 import { SkeletonRow } from "@/components/ui/Skeleton";
 import { SpringSheet } from "@/components/ui/SpringSheet";
+import {
+  WorkoutCompleteModal,
+  type WorkoutCompleteData,
+} from "@/components/workout/WorkoutCompleteModal";
 import {
   MUSCLE_GROUPS,
   type ExerciseCatalogItem,
@@ -90,11 +95,12 @@ export interface ActiveWorkoutSheetProps {
   initialJiuJitsuType?: "technique_spar" | "sparring" | "drills" | "open_mat";
   initialJiuJitsuRounds?: number;
   initialJiuJitsuRoundMinutes?: number;
-  initialEntryMode?: "live" | "quick";
+  initialEntryMode?: "live" | "fixed" | "quick";
   initialQuickMinutes?: number;
   freeTitle?: string;
   paired: boolean;
   previousByExercise: Record<string, PreviousExerciseSet[]>;
+  previousSession?: WorkoutSessionRecord | null;
   onSaved?: (session: WorkoutSessionRecord) => void;
 }
 
@@ -107,14 +113,7 @@ const MODALITY_ICONS: Record<WorkoutModality, AppIconName> = {
 const RPE_VALUES = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as const;
 const BJJ_ROUND_MINUTE_OPTIONS = [3, 5, 6, 7, 10] as const;
 const BJJ_REST_SECOND_OPTIONS = [30, 60, 90] as const;
-const QUICK_DURATION_PRESETS = [
-  { label: "30m", minutes: 30 },
-  { label: "45m", minutes: 45 },
-  { label: "1h", minutes: 60 },
-  { label: "1h15", minutes: 75 },
-  { label: "1h30", minutes: 90 },
-  { label: "2h", minutes: 120 },
-] as const;
+const DURATION_PRESET_MINUTES = [30, 45, 60, 75, 90] as const;
 
 function makeUid(): string {
   return safeRandomUuid();
@@ -229,6 +228,105 @@ function RpeSelector({
   );
 }
 
+function DurationSlingCard({
+  heading,
+  valueLabel,
+  minutes,
+  sliderKey,
+  idPrefix,
+  accent = "mint",
+  hint = false,
+  hintText,
+  onSelectPreset,
+  onSliderChange,
+  onDone,
+}: {
+  heading: string;
+  valueLabel: string;
+  minutes: number;
+  sliderKey: string;
+  idPrefix: string;
+  accent?: "mint" | "peach";
+  hint?: boolean;
+  hintText?: string;
+  onSelectPreset: (mins: number) => void;
+  onSliderChange: (val: number) => void;
+  onDone?: () => void;
+}) {
+  const clampedDefault = Math.max(5, Math.min(180, minutes || 45));
+  const valueClass =
+    accent === "peach"
+      ? "text-[var(--accent-peach)]"
+      : "text-[var(--accent-mint-text)]";
+  const activePillClass =
+    accent === "peach"
+      ? "border-[var(--accent-peach)] bg-[var(--accent-peach-soft)] text-[var(--accent-peach)]"
+      : "border-[var(--accent-mint-border)] bg-[var(--accent-mint-soft)] text-[var(--accent-mint-text)]";
+
+  return (
+    <div className="opal-ambient-card overflow-visible space-y-3 p-3.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
+          {heading}
+        </span>
+        <div className="flex items-center gap-2">
+          <span className={`font-lcd text-[12px] font-bold ${valueClass}`}>
+            {valueLabel}
+          </span>
+          {onDone && (
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic("light");
+                onDone();
+              }}
+              className="inline-flex min-h-[44px] cursor-pointer items-center rounded-full px-2.5 text-[12px] font-semibold text-[var(--accent-mint-text)]"
+            >
+              Concluir
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="grid grid-cols-5 gap-1.5">
+        {DURATION_PRESET_MINUTES.map((mins) => {
+          const active = minutes === mins;
+          return (
+            <button
+              key={`${idPrefix}-${mins}`}
+              type="button"
+              aria-pressed={active}
+              onClick={() => {
+                triggerHaptic("light");
+                onSelectPreset(mins);
+              }}
+              className={`font-lcd pressable-touch flex min-h-[44px] cursor-pointer items-center justify-center rounded-2xl border text-[12px] font-bold transition-[background-color,border-color,color,transform] active:scale-[0.97] ${
+                active
+                  ? activePillClass
+                  : "border-[var(--border-hairline)] bg-[var(--surface-2)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              {mins}m
+            </button>
+          );
+        })}
+      </div>
+
+      <SlingSlider
+        key={sliderKey}
+        label="Duração do treino"
+        unit="min"
+        min={5}
+        max={180}
+        defaultValue={clampedDefault}
+        hint={hint}
+        hintText={hintText}
+        onChange={onSliderChange}
+      />
+    </div>
+  );
+}
+
 export function ActiveWorkoutSheet({
   open,
   onClose,
@@ -244,6 +342,7 @@ export function ActiveWorkoutSheet({
   freeTitle = "Treino Livre",
   paired,
   previousByExercise,
+  previousSession = null,
   onSaved,
 }: ActiveWorkoutSheetProps) {
   const prefersReducedMotion = Boolean(useReducedMotion());
@@ -251,8 +350,12 @@ export function ActiveWorkoutSheet({
   const [modality, setModality] = useState<WorkoutModality>(() =>
     normalizeWorkoutModality(initialModality ?? "strength")
   );
-  const [entryMode, setEntryMode] = useState<"live" | "quick">(
-    initialEntryMode === "quick" ? "quick" : "live"
+  const [entryMode, setEntryMode] = useState<"live" | "fixed" | "quick">(
+    initialEntryMode === "quick"
+      ? "quick"
+      : initialEntryMode === "fixed"
+        ? "fixed"
+        : "live"
   );
   const [title, setTitle] = useState(day?.label ?? freeTitle);
   const [titleCustomized, setTitleCustomized] = useState(false);
@@ -267,9 +370,15 @@ export function ActiveWorkoutSheet({
   const [timerTargetSeconds, setTimerTargetSeconds] = useState(0);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
+  // Fixed-duration ("Treino fixo") state
+  const [fixedMinutesInput, setFixedMinutesInput] = useState("45");
+  const [fixedDurationEditorOpen, setFixedDurationEditorOpen] = useState(false);
+  const [fixedSliderSyncKey, setFixedSliderSyncKey] = useState(0);
+
   // Quick-log ("Já treinei (Esqueci de ligar)") state
   const [quickMinutesInput, setQuickMinutesInput] = useState("45");
   const [quickMinutesCustomized, setQuickMinutesCustomized] = useState(false);
+  const [quickSliderSyncKey, setQuickSliderSyncKey] = useState(0);
   const [quickBjjRounds, setQuickBjjRounds] = useState(5);
   const [quickBjjRoundsCustomized, setQuickBjjRoundsCustomized] = useState(false);
 
@@ -340,6 +449,9 @@ export function ActiveWorkoutSheet({
   const [photoUploading, setPhotoUploading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [completeData, setCompleteData] = useState<WorkoutCompleteData | null>(
+    null
+  );
   const savingRef = useRef(false);
 
   const pickerScrollRef = useRef<HTMLDivElement | null>(null);
@@ -392,15 +504,19 @@ export function ActiveWorkoutSheet({
     }
     wasOpenRef.current = true;
 
-    const resolvedEntryMode: "live" | "quick" =
-      initialEntryMode === "quick" ? "quick" : "live";
+    const resolvedEntryMode: "live" | "fixed" | "quick" =
+      initialEntryMode === "quick"
+        ? "quick"
+        : initialEntryMode === "fixed"
+          ? "fixed"
+          : "live";
     const requestedModality: WorkoutModality =
       day && !initialModality
         ? "strength"
         : normalizeWorkoutModality(initialModality ?? "strength");
 
     const persisted =
-      !day && resolvedEntryMode !== "quick"
+      !day && resolvedEntryMode === "live"
         ? readPersistedActiveTimer()
         : null;
     const canRestorePersisted = Boolean(
@@ -457,7 +573,7 @@ export function ActiveWorkoutSheet({
       prevTargetReachedRef.current =
         persisted.targetSeconds > 0 &&
         computeTimerClockView(persisted, now).isTargetReached;
-    } else if (resolvedEntryMode === "quick") {
+    } else if (resolvedEntryMode === "quick" || resolvedEntryMode === "fixed") {
       setStartedAtIso(nowIso);
       setTimerRunning(false);
       setTimerAnchorMs(null);
@@ -495,8 +611,17 @@ export function ActiveWorkoutSheet({
       initialQuickMinutes ?? (startModality === "jiujitsu" ? 60 : 45);
     setQuickMinutesInput(String(defaultQuickMins));
     setQuickMinutesCustomized(initialQuickMinutes !== undefined);
+    setQuickSliderSyncKey((k) => k + 1);
     setQuickBjjRounds(Math.max(0, Math.round(defaultQuickMins / 12)));
     setQuickBjjRoundsCustomized(false);
+
+    const defaultFixedMins =
+      initialQuickMinutes !== undefined
+        ? Math.max(1, Math.min(720, initialQuickMinutes))
+        : 45;
+    setFixedMinutesInput(String(defaultFixedMins));
+    setFixedDurationEditorOpen(false);
+    setFixedSliderSyncKey((k) => k + 1);
 
     setRestActive(false);
     setRestRemaining(0);
@@ -821,12 +946,28 @@ export function ActiveWorkoutSheet({
     [cardioActivityId]
   );
 
+  const fixedMinutes = useMemo(() => {
+    const parsed = Number.parseInt(fixedMinutesInput, 10);
+    if (!Number.isFinite(parsed)) return 45;
+    return Math.max(1, Math.min(720, parsed));
+  }, [fixedMinutesInput]);
+
+  const activeDurationSeconds =
+    entryMode === "fixed" ? fixedMinutes * 60 : elapsedSeconds;
+
   const effectiveCardioSeconds = useMemo(() => {
+    if (entryMode === "fixed") return fixedMinutes * 60;
     if (!cardioUseManualDuration) return elapsedSeconds;
     const mins = Number.parseInt(cardioManualMinutesInput, 10);
     if (!Number.isFinite(mins) || mins <= 0) return 0;
     return Math.min(720, mins) * 60;
-  }, [cardioUseManualDuration, cardioManualMinutesInput, elapsedSeconds]);
+  }, [
+    entryMode,
+    fixedMinutes,
+    cardioUseManualDuration,
+    cardioManualMinutesInput,
+    elapsedSeconds,
+  ]);
 
   const effectiveCardioMinutes = Math.max(
     1,
@@ -900,6 +1041,9 @@ export function ActiveWorkoutSheet({
     triggerHaptic("light");
     setErrorBanner(null);
     setModality(nextModality);
+    if (nextModality === "strength" && day && entryMode === "quick") {
+      setEntryMode("live");
+    }
     if (!titleCustomized) {
       setTitle(
         getDefaultTitleForModality({
@@ -915,6 +1059,7 @@ export function ActiveWorkoutSheet({
     if (!quickMinutesCustomized) {
       const nextDefaultMins = nextModality === "jiujitsu" ? 60 : 45;
       setQuickMinutesInput(String(nextDefaultMins));
+      setQuickSliderSyncKey((k) => k + 1);
       if (!quickBjjRoundsCustomized) {
         setQuickBjjRounds(Math.max(0, Math.round(nextDefaultMins / 12)));
       }
@@ -941,12 +1086,29 @@ export function ActiveWorkoutSheet({
     }
   };
 
-  const handleSelectEntryMode = (nextMode: "live" | "quick") => {
+  const handleSelectEntryMode = (nextMode: "live" | "fixed" | "quick") => {
     if (nextMode === entryMode) return;
     triggerHaptic("light");
     setErrorBanner(null);
     setEntryMode(nextMode);
-    if (nextMode === "quick") {
+    if (nextMode === "quick" || nextMode === "fixed") {
+      if (timerRunning) {
+        const now = Date.now();
+        const activeDelta =
+          timerAnchorMs !== null ? Math.max(0, now - timerAnchorMs) : 0;
+        const nextAccumulated = timerAccumulatedMs + activeDelta;
+        setTimerRunning(false);
+        setTimerAnchorMs(null);
+        setTimerAccumulatedMs(nextAccumulated);
+        setNowMs(now);
+        persistTimerSnapshot({
+          running: false,
+          anchorStartedMs: null,
+          accumulatedMs: nextAccumulated,
+        });
+      } else {
+        setTimerRunning(false);
+      }
       setBjjTimerRunning(false);
     } else if (
       (modality === "cardio" || modality === "jiujitsu") &&
@@ -1239,6 +1401,57 @@ export function ActiveWorkoutSheet({
     }
   };
 
+  interface WorkoutSaveApiResponse {
+    error?: string;
+    session?: WorkoutSessionRecord;
+    sets?: WorkoutSessionRecord["sets"];
+    streak?: {
+      advanced?: boolean;
+      currentStreak?: number;
+      coupleStreak?: number;
+      coupleAdvanced?: boolean;
+      earnedFreezeToken?: boolean;
+    } | null;
+  }
+
+  const finalizeWorkoutSave = (
+    payload: {
+      session: WorkoutSessionRecord;
+      sets?: WorkoutSessionRecord["sets"];
+      streak?: WorkoutSaveApiResponse["streak"];
+    },
+    details: WorkoutSessionDetails,
+    successMessages: Record<WorkoutModality, string>
+  ) => {
+    writePersistedActiveTimer(null);
+    setTimerRunning(false);
+    setTimerAnchorMs(null);
+    setTimerAccumulatedMs(0);
+    setBjjTimerRunning(false);
+    triggerHaptic("confirm");
+    showApolloSuccess(successMessages[modality], "flex");
+
+    const savedSession: WorkoutSessionRecord = {
+      ...payload.session,
+      modality: payload.session.modality ?? modality,
+      details: payload.session.details ?? details,
+      sets: payload.sets ?? [],
+    };
+
+    onSaved?.(savedSession);
+    onClose();
+    setCompleteData({
+      session: savedSession,
+      previousSession: previousSession ?? null,
+      sharedToFeed: Boolean(shareToFeed),
+      streakAdvanced: Boolean(payload.streak?.advanced),
+      newStreak: payload.streak?.currentStreak ?? 0,
+      coupleStreak: payload.streak?.coupleStreak ?? 0,
+      coupleAdvanced: Boolean(payload.streak?.coupleAdvanced),
+      earnedFreezeToken: Boolean(payload.streak?.earnedFreezeToken),
+    });
+  };
+
   const handleFinishSubmit = async () => {
     if (saving || savingRef.current) return;
     setErrorBanner(null);
@@ -1326,10 +1539,19 @@ export function ActiveWorkoutSheet({
             } satisfies JiuJitsuWorkoutDetails)
           : {};
 
-    const finalDurationSeconds = Math.min(
-      43_200,
-      modality === "cardio" ? effectiveCardioSeconds : elapsedSeconds
-    );
+    const nowFinishMs = Date.now();
+    const finalDurationSeconds =
+      entryMode === "fixed"
+        ? Math.max(60, Math.min(43_200, Math.round(fixedMinutes * 60)))
+        : Math.min(
+            43_200,
+            modality === "cardio" ? effectiveCardioSeconds : elapsedSeconds
+          );
+    const resolvedStartedAt =
+      entryMode === "fixed"
+        ? new Date(nowFinishMs - finalDurationSeconds * 1000).toISOString()
+        : startedAtIso;
+    const resolvedFinishedAt = new Date(nowFinishMs).toISOString();
 
     const fallbackTitle = getDefaultTitleForModality({
       modality,
@@ -1353,8 +1575,8 @@ export function ActiveWorkoutSheet({
           modality,
           details,
           title: title.trim() || fallbackTitle,
-          startedAt: startedAtIso,
-          finishedAt: new Date().toISOString(),
+          startedAt: resolvedStartedAt,
+          finishedAt: resolvedFinishedAt,
           durationSeconds: finalDurationSeconds,
           photoUrl,
           notes: notes.trim() || null,
@@ -1363,11 +1585,9 @@ export function ActiveWorkoutSheet({
         }),
       });
 
-      const body = (await res.json().catch(() => ({}))) as {
-        error?: string;
-        session?: WorkoutSessionRecord;
-        sets?: WorkoutSessionRecord["sets"];
-      };
+      const body = (await res
+        .json()
+        .catch(() => ({}))) as WorkoutSaveApiResponse;
 
       if (!res.ok || !body.session) {
         triggerHaptic("error");
@@ -1377,23 +1597,15 @@ export function ActiveWorkoutSheet({
         return;
       }
 
-      writePersistedActiveTimer(null);
-      triggerHaptic("confirm");
-      if (modality === "cardio") {
-        showApolloSuccess("Cardio pago! +Streak!", "flex");
-      } else if (modality === "jiujitsu") {
-        showApolloSuccess("Oss! Treino salvo! +Streak!", "flex");
-      } else {
-        showApolloSuccess("Treino pago! +Streak!", "flex");
-      }
-
-      onSaved?.({
-        ...body.session,
-        modality: body.session.modality ?? modality,
-        details: body.session.details ?? details,
-        sets: body.sets ?? [],
-      });
-      onClose();
+      finalizeWorkoutSave(
+        { session: body.session, sets: body.sets, streak: body.streak },
+        details,
+        {
+          cardio: "Cardio pago! +Streak!",
+          jiujitsu: "Oss! Treino salvo! +Streak!",
+          strength: "Treino pago! +Streak!",
+        }
+      );
     } catch {
       triggerHaptic("error");
       const msg = "Falha de conexão ao salvar treino.";
@@ -1497,11 +1709,9 @@ export function ActiveWorkoutSheet({
         }),
       });
 
-      const body = (await res.json().catch(() => ({}))) as {
-        error?: string;
-        session?: WorkoutSessionRecord;
-        sets?: WorkoutSessionRecord["sets"];
-      };
+      const body = (await res
+        .json()
+        .catch(() => ({}))) as WorkoutSaveApiResponse;
 
       if (!res.ok || !body.session) {
         triggerHaptic("error");
@@ -1511,23 +1721,15 @@ export function ActiveWorkoutSheet({
         return;
       }
 
-      writePersistedActiveTimer(null);
-      triggerHaptic("confirm");
-      if (modality === "cardio") {
-        showApolloSuccess("Cardio registrado! +Streak!", "flex");
-      } else if (modality === "jiujitsu") {
-        showApolloSuccess("Oss! Treino registrado! +Streak!", "flex");
-      } else {
-        showApolloSuccess("Treino registrado! +Streak!", "flex");
-      }
-
-      onSaved?.({
-        ...body.session,
-        modality: body.session.modality ?? modality,
-        details: body.session.details ?? details,
-        sets: body.sets ?? [],
-      });
-      onClose();
+      finalizeWorkoutSave(
+        { session: body.session, sets: body.sets, streak: body.streak },
+        details,
+        {
+          cardio: "Cardio registrado! +Streak!",
+          jiujitsu: "Oss! Treino registrado! +Streak!",
+          strength: "Treino registrado! +Streak!",
+        }
+      );
     } catch {
       triggerHaptic("error");
       const msg = "Falha de conexão ao registrar treino.";
@@ -1545,16 +1747,16 @@ export function ActiveWorkoutSheet({
       : entryMode === "quick"
         ? `Registro rápido · ${quickMinutes > 0 ? `${quickMinutes} min` : "Escolha a duração"}`
         : modality === "cardio"
-          ? `${formatClockDisplay(effectiveCardioSeconds)} · ${
+          ? `${entryMode === "fixed" ? `${fixedMinutes} min` : formatClockDisplay(effectiveCardioSeconds)} · ${
               cardioDistanceNum > 0
                 ? `${cardioDistanceNum.toFixed(1).replace(/\.0$/, "")} km`
                 : `${effectiveCardioCalories} kcal`
             }`
           : modality === "jiujitsu"
-            ? `${formatClockDisplay(elapsedSeconds)} · ${
+            ? `${entryMode === "fixed" ? `${fixedMinutes} min` : formatClockDisplay(elapsedSeconds)} · ${
                 bjjStyle === "nogi" ? "No-Gi" : "Gi"
               } · ${bjjRoundsCompleted}/${bjjRoundsTarget} rounds`
-            : `Tempo ${formatMmSs(elapsedSeconds)} · ${stats.liveVolumeKg.toFixed(0)} kg`;
+            : `${entryMode === "fixed" ? `${fixedMinutes} min fixo` : `Tempo ${formatMmSs(elapsedSeconds)}`} · ${stats.liveVolumeKg.toFixed(0)} kg`;
 
   const notesPlaceholder =
     modality === "cardio"
@@ -1565,10 +1767,11 @@ export function ActiveWorkoutSheet({
 
   const modalityTransition = prefersReducedMotion
     ? { duration: 0.01 }
-    : { duration: 0.26, ease: [0.22, 1, 0.36, 1] as const };
+    : { duration: 0.18, ease: [0.22, 1, 0.36, 1] as const };
 
   return (
-    <SpringSheet
+    <>
+      <SpringSheet
       open={open}
       onClose={onClose}
       initialDetent="large"
@@ -1577,7 +1780,7 @@ export function ActiveWorkoutSheet({
       subtitle={sheetSubtitle}
       headerAction={
         viewMode === "active" ? (
-          entryMode === "live" ? (
+          entryMode !== "quick" ? (
             <button
               type="button"
               disabled={saving}
@@ -1634,7 +1837,7 @@ export function ActiveWorkoutSheet({
                       role="tab"
                       aria-selected={active}
                       onClick={() => handleSelectModality(item.id)}
-                      className={`pressable-touch relative flex min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-full px-2.5 text-[12px] font-semibold transition-colors active:scale-[0.97] disabled:active:scale-100 ${
+                      className={`pressable-touch relative flex min-h-[44px] cursor-pointer items-center justify-center gap-1 rounded-full px-1.5 text-[11.5px] font-semibold transition-colors active:scale-[0.97] disabled:active:scale-100 ${
                         active
                           ? "text-[var(--accent-solid-fg)]"
                           : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -1655,10 +1858,10 @@ export function ActiveWorkoutSheet({
                       <AppIcon
                         name={MODALITY_ICONS[item.id]}
                         filled={active}
-                        size={15}
+                        size={14}
                         className="relative z-10 shrink-0"
                       />
-                      <span className="relative z-10 truncate">
+                      <span className="relative z-10 whitespace-nowrap">
                         {item.shortLabel}
                       </span>
                     </button>
@@ -1680,53 +1883,64 @@ export function ActiveWorkoutSheet({
                 </div>
               )}
 
-              {/* Live vs Quick ("Já treinei (Esqueci)") 2-pill toggle */}
-              {(!day || modality !== "strength") && (
-                <div
-                  role="tablist"
-                  aria-label="Modo de registro do treino"
-                  className="relative grid grid-cols-2 gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-2)] p-1"
-                >
-                  {(
-                    [
+              {/* Entry Mode Segmented Control: Ao vivo | Treino fixo | Já treinei */}
+              {(() => {
+                const showQuickOption = !day || modality !== "strength";
+                const modeOptions = showQuickOption
+                  ? ([
                       { id: "live", label: "Ao vivo" },
-                      { id: "quick", label: "Já treinei (Esqueci)" },
-                    ] as const
-                  ).map((modeOpt) => {
-                    const active = entryMode === modeOpt.id;
-                    return (
-                      <button
-                        key={modeOpt.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={active}
-                        onClick={() => handleSelectEntryMode(modeOpt.id)}
-                        className={`pressable-touch relative flex min-h-[44px] cursor-pointer items-center justify-center rounded-full px-3 text-[12px] font-semibold transition-colors active:scale-[0.97] ${
-                          active
-                            ? "text-[var(--text-primary)]"
-                            : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                        }`}
-                      >
-                        {active && (
-                          <motion.span
-                            layoutId="workout-entry-mode-pill"
-                            aria-hidden="true"
-                            transition={
-                              prefersReducedMotion
-                                ? { duration: 0 }
-                                : { type: "spring", stiffness: 420, damping: 32 }
-                            }
-                            className="pointer-events-none absolute inset-0 rounded-full border border-[var(--border-hairline-strong)] bg-[var(--surface-1)] shadow-sm"
-                          />
-                        )}
-                        <span className="relative z-10 truncate">
-                          {modeOpt.label}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
+                      { id: "fixed", label: "Treino fixo" },
+                      { id: "quick", label: "Já treinei" },
+                    ] as const)
+                  : ([
+                      { id: "live", label: "Ao vivo" },
+                      { id: "fixed", label: "Treino fixo" },
+                    ] as const);
+
+                return (
+                  <div
+                    role="tablist"
+                    aria-label="Modo de registro do treino"
+                    className={`relative grid gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-2)] p-1 ${
+                      showQuickOption ? "grid-cols-3" : "grid-cols-2"
+                    }`}
+                  >
+                    {modeOptions.map((modeOpt) => {
+                      const active = entryMode === modeOpt.id;
+                      return (
+                        <button
+                          key={modeOpt.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={active}
+                          onClick={() => handleSelectEntryMode(modeOpt.id)}
+                          className={`pressable-touch relative flex min-h-[44px] cursor-pointer items-center justify-center rounded-full px-2 text-[11.5px] font-semibold transition-colors active:scale-[0.97] ${
+                            active
+                              ? "text-[var(--text-primary)]"
+                              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          {active && (
+                            <motion.span
+                              layoutId="workout-entry-mode-pill"
+                              aria-hidden="true"
+                              transition={
+                                prefersReducedMotion
+                                  ? { duration: 0 }
+                                  : { type: "spring", stiffness: 420, damping: 32 }
+                              }
+                              className="pointer-events-none absolute inset-0 rounded-full border border-[var(--border-hairline-strong)] bg-[var(--surface-1)] shadow-sm"
+                            />
+                          )}
+                          <span className="relative z-10 whitespace-nowrap">
+                            {modeOpt.label}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
             </div>
 
             <AnimatePresence mode="popLayout" initial={false}>
@@ -1735,17 +1949,17 @@ export function ActiveWorkoutSheet({
                 initial={
                   prefersReducedMotion
                     ? { opacity: 0 }
-                    : { opacity: 0, y: 10, filter: "blur(4px)" }
+                    : { opacity: 0, y: 10 }
                 }
                 animate={
                   prefersReducedMotion
                     ? { opacity: 1 }
-                    : { opacity: 1, y: 0, filter: "blur(0px)" }
+                    : { opacity: 1, y: 0 }
                 }
                 exit={
                   prefersReducedMotion
                     ? { opacity: 0 }
-                    : { opacity: 0, y: -6, filter: "blur(4px)" }
+                    : { opacity: 0, y: -6 }
                 }
                 transition={modalityTransition}
                 className="space-y-4"
@@ -1753,84 +1967,31 @@ export function ActiveWorkoutSheet({
                 {entryMode === "quick" && (!day || modality !== "strength") ? (
                   <div className="space-y-4">
                     {/* Quick Duration Card */}
-                    <div className="opal-ambient-card space-y-3 p-4">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
-                          Duração do treino
-                        </span>
-                        <span className="font-lcd text-[12px] font-bold text-[var(--accent-mint-text)]">
-                          {quickMinutes > 0 ? `${quickMinutes} min` : "Obrigatório"}
-                        </span>
-                      </div>
-
-                      <div className="grid grid-cols-3 gap-2">
-                        {QUICK_DURATION_PRESETS.map((preset) => {
-                          const active = quickMinutes === preset.minutes;
-                          return (
-                            <button
-                              key={preset.label}
-                              type="button"
-                              aria-pressed={active}
-                              onClick={() => {
-                                triggerHaptic("light");
-                                setQuickMinutesInput(String(preset.minutes));
-                                setQuickMinutesCustomized(true);
-                                if (!quickBjjRoundsCustomized) {
-                                  setQuickBjjRounds(
-                                    Math.max(0, Math.round(preset.minutes / 12))
-                                  );
-                                }
-                              }}
-                              className={`font-lcd pressable-touch flex min-h-[44px] cursor-pointer items-center justify-center rounded-2xl border text-[13px] font-bold transition-[background-color,border-color,color,transform] active:scale-[0.96] ${
-                                active
-                                  ? "border-[var(--accent-mint-border)] bg-[var(--accent-mint-soft)] text-[var(--accent-mint-text)]"
-                                  : "border-[var(--border-hairline)] bg-[var(--surface-2)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                              }`}
-                            >
-                              {preset.label}
-                            </button>
-                          );
-                        })}
-                      </div>
-
-                      <div className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-2)] px-3.5 py-2">
-                        <label
-                          htmlFor="quick-minutes-input"
-                          className="text-[12px] font-semibold text-[var(--text-secondary)]"
-                        >
-                          Ou digite em minutos
-                        </label>
-                        <div className="flex items-center gap-1.5">
-                          <input
-                            id="quick-minutes-input"
-                            type="text"
-                            inputMode="numeric"
-                            pattern="[0-9]*"
-                            aria-label="Duração do treino em minutos"
-                            value={quickMinutesInput}
-                            onChange={(e) => {
-                              const cleaned = e.target.value.replace(/[^\d]/g, "");
-                              setQuickMinutesInput(cleaned);
-                              setQuickMinutesCustomized(true);
-                              const parsed = Number.parseInt(cleaned, 10);
-                              if (
-                                Number.isFinite(parsed) &&
-                                parsed > 0 &&
-                                !quickBjjRoundsCustomized
-                              ) {
-                                setQuickBjjRounds(
-                                  Math.max(0, Math.round(parsed / 12))
-                                );
-                              }
-                            }}
-                            className="font-lcd min-h-[44px] w-20 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-1)] px-2 text-center text-[18px] font-bold text-[var(--text-primary)] focus:border-[var(--accent-mint-border)] focus:outline-none"
-                          />
-                          <span className="text-[12px] font-semibold text-[var(--text-muted)]">
-                            min
-                          </span>
-                        </div>
-                      </div>
-                    </div>
+                    <DurationSlingCard
+                      heading="Duração do treino"
+                      valueLabel={
+                        quickMinutes > 0 ? `${quickMinutes} min` : "Obrigatório"
+                      }
+                      minutes={quickMinutes}
+                      sliderKey={`quick-dur-${quickSliderSyncKey}`}
+                      idPrefix="quick-dur"
+                      hint={false}
+                      onSelectPreset={(mins) => {
+                        setQuickMinutesInput(String(mins));
+                        setQuickMinutesCustomized(true);
+                        setQuickSliderSyncKey((k) => k + 1);
+                        if (!quickBjjRoundsCustomized) {
+                          setQuickBjjRounds(Math.max(0, Math.round(mins / 12)));
+                        }
+                      }}
+                      onSliderChange={(val) => {
+                        setQuickMinutesInput(String(val));
+                        setQuickMinutesCustomized(true);
+                        if (!quickBjjRoundsCustomized) {
+                          setQuickBjjRounds(Math.max(0, Math.round(val / 12)));
+                        }
+                      }}
+                    />
 
                     {/* Quick Modality Mini-Options */}
                     {modality === "jiujitsu" && (
@@ -2157,31 +2318,77 @@ export function ActiveWorkoutSheet({
                   <>
                     {/* Strength Top Telemetry Bar */}
                     {modality === "strength" && (
-                      <div className="grid grid-cols-3 gap-2">
-                        <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-2)] px-3 py-2.5 text-center">
-                          <span className="block text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
-                            Duração
-                          </span>
-                          <span className="font-lcd mt-0.5 block text-[16px] font-bold text-[var(--text-primary)]">
-                            {formatMmSs(elapsedSeconds)}
-                          </span>
+                      <div className="space-y-2.5">
+                        <div className="grid grid-cols-3 gap-2">
+                          {entryMode === "fixed" ? (
+                            <button
+                              type="button"
+                              aria-expanded={fixedDurationEditorOpen}
+                              aria-label="Editar duração do treino fixo"
+                              onClick={() => {
+                                triggerHaptic("light");
+                                setFixedDurationEditorOpen((prev) => !prev);
+                              }}
+                              className="pressable-touch flex min-h-[44px] cursor-pointer flex-col items-center justify-center rounded-2xl border border-[var(--accent-mint-border)] bg-[var(--accent-mint-soft)]/50 px-2.5 py-2 text-center transition-[background-color,border-color,transform] active:scale-[0.97]"
+                            >
+                              <span className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--accent-mint-text)]">
+                                <span>Duração</span>
+                                <AppIcon name="edit" size={11} />
+                              </span>
+                              <span className="font-lcd mt-0.5 block text-[16px] font-bold text-[var(--text-primary)]">
+                                {fixedMinutes} min
+                              </span>
+                              <span className="text-[10px] font-medium text-[var(--accent-mint-text)]">
+                                Toque p/ editar
+                              </span>
+                            </button>
+                          ) : (
+                            <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-2)] px-3 py-2.5 text-center">
+                              <span className="block text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
+                                Duração
+                              </span>
+                              <span className="font-lcd mt-0.5 block text-[16px] font-bold text-[var(--text-primary)]">
+                                {formatMmSs(elapsedSeconds)}
+                              </span>
+                            </div>
+                          )}
+                          <div className="flex flex-col justify-center rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-2)] px-3 py-2.5 text-center">
+                            <span className="block text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
+                              Volume
+                            </span>
+                            <span className="font-lcd mt-0.5 block text-[16px] font-bold text-[var(--accent-mint-text)]">
+                              {stats.liveVolumeKg.toFixed(0)} kg
+                            </span>
+                          </div>
+                          <div className="flex flex-col justify-center rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-2)] px-3 py-2.5 text-center">
+                            <span className="block text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
+                              Séries
+                            </span>
+                            <span className="font-lcd mt-0.5 block text-[16px] font-bold text-[var(--text-primary)]">
+                              {stats.totalCompletedSets}
+                            </span>
+                          </div>
                         </div>
-                        <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-2)] px-3 py-2.5 text-center">
-                          <span className="block text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
-                            Volume
-                          </span>
-                          <span className="font-lcd mt-0.5 block text-[16px] font-bold text-[var(--accent-mint-text)]">
-                            {stats.liveVolumeKg.toFixed(0)} kg
-                          </span>
-                        </div>
-                        <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-2)] px-3 py-2.5 text-center">
-                          <span className="block text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
-                            Séries
-                          </span>
-                          <span className="font-lcd mt-0.5 block text-[16px] font-bold text-[var(--text-primary)]">
-                            {stats.totalCompletedSets}
-                          </span>
-                        </div>
+
+                        {entryMode === "fixed" && fixedDurationEditorOpen && (
+                          <DurationSlingCard
+                            heading="Duração manual"
+                            valueLabel={`${fixedMinutes} min`}
+                            minutes={fixedMinutes}
+                            sliderKey={`fixed-dur-${fixedSliderSyncKey}`}
+                            idPrefix="fixed-str"
+                            hint
+                            hintText="Arraste as barras ou puxe a bolinha para ajustar os minutos."
+                            onSelectPreset={(mins) => {
+                              setFixedMinutesInput(String(mins));
+                              setFixedSliderSyncKey((k) => k + 1);
+                            }}
+                            onSliderChange={(val) => {
+                              setFixedMinutesInput(String(val));
+                            }}
+                            onDone={() => setFixedDurationEditorOpen(false)}
+                          />
+                        )}
                       </div>
                     )}
 
@@ -2508,30 +2715,82 @@ export function ActiveWorkoutSheet({
                   </div>
                 )}
 
-                {/* CARDIO LIVE HERO CONFIGURATION */}
+                {/* CARDIO LIVE / FIXED HERO CONFIGURATION */}
                 {modality === "cardio" && (
                   <div className="space-y-3">
-                    <LiveActivityTimerCard
-                      badgeLabel={`Cardio · ${selectedCardioActivity.label}`}
-                      statusLabel={
-                        timerView.isCountdown ? "Restante" : "Em andamento"
-                      }
-                      displaySeconds={timerView.displaySeconds}
-                      elapsedSeconds={timerView.elapsedSeconds}
-                      targetSeconds={timerTargetSeconds}
-                      progressFraction={timerView.progressFraction}
-                      running={timerRunning}
-                      isTargetReached={timerView.isTargetReached}
-                      estimatedEndLabel={timerView.estimatedEndLabel}
-                      accent="mint"
-                      presets={CARDIO_TIMER_PRESETS}
-                      onSelectTargetSeconds={handleSelectTimerTarget}
-                      onToggleRun={handleToggleTimerRun}
-                      onFinishClick={handleTimerFinishClick}
-                      onResetClick={handleResetTimer}
-                      headerActionLabel={showCardioPicker ? "Fechar" : "Trocar"}
-                      onHeaderAction={() => setShowCardioPicker((prev) => !prev)}
-                    />
+                    {entryMode === "fixed" ? (
+                      <div className="relative overflow-visible rounded-[30px] border border-[var(--accent-mint-border)] bg-[var(--surface-1)] p-4 shadow-[var(--shadow-glass)] space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--accent-mint-text)]">
+                              <AppIcon name="activity" size={14} />
+                              <span>Cardio · {selectedCardioActivity.label}</span>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                triggerHaptic("light");
+                                setShowCardioPicker((prev) => !prev);
+                              }}
+                              className="inline-flex min-h-[28px] cursor-pointer items-center rounded-full border border-[var(--border-hairline)] bg-[var(--surface-2)] px-2.5 text-[11px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] active:scale-[0.96]"
+                            >
+                              {showCardioPicker ? "Fechar" : "Trocar"}
+                            </button>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              triggerHaptic("confirm");
+                              handleTimerFinishClick();
+                            }}
+                            className="pressable-touch flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-full bg-[var(--surface-3)] px-3.5 text-[12px] font-semibold text-[var(--text-primary)] hover:bg-[var(--surface-2)] active:scale-[0.96]"
+                          >
+                            <AppIcon name="check" size={14} />
+                            <span>Concluir</span>
+                          </button>
+                        </div>
+
+                        <DurationSlingCard
+                          heading="Duração manual"
+                          valueLabel={`${fixedMinutes} min`}
+                          minutes={fixedMinutes}
+                          sliderKey={`fixed-dur-${fixedSliderSyncKey}`}
+                          idPrefix="fixed-cardio"
+                          hint
+                          hintText="Arraste as barras ou puxe a bolinha para ajustar os minutos."
+                          onSelectPreset={(mins) => {
+                            setFixedMinutesInput(String(mins));
+                            setFixedSliderSyncKey((k) => k + 1);
+                          }}
+                          onSliderChange={(val) => {
+                            setFixedMinutesInput(String(val));
+                          }}
+                        />
+                      </div>
+                    ) : (
+                      <LiveActivityTimerCard
+                        badgeLabel={`Cardio · ${selectedCardioActivity.label}`}
+                        statusLabel={
+                          timerView.isCountdown ? "Restante" : "Em andamento"
+                        }
+                        displaySeconds={timerView.displaySeconds}
+                        elapsedSeconds={timerView.elapsedSeconds}
+                        targetSeconds={timerTargetSeconds}
+                        progressFraction={timerView.progressFraction}
+                        running={timerRunning}
+                        isTargetReached={timerView.isTargetReached}
+                        estimatedEndLabel={timerView.estimatedEndLabel}
+                        accent="mint"
+                        presets={CARDIO_TIMER_PRESETS}
+                        onSelectTargetSeconds={handleSelectTimerTarget}
+                        onToggleRun={handleToggleTimerRun}
+                        onFinishClick={handleTimerFinishClick}
+                        onResetClick={handleResetTimer}
+                        headerActionLabel={showCardioPicker ? "Fechar" : "Trocar"}
+                        onHeaderAction={() => setShowCardioPicker((prev) => !prev)}
+                      />
+                    )}
 
                     {/* Optional Inline Compact Activity Chip Tray */}
                     <AnimatePresence initial={false}>
@@ -2704,76 +2963,78 @@ export function ActiveWorkoutSheet({
                               </div>
                             </div>
 
-                            {/* Manual Time Override */}
-                            <div className="space-y-2 border-t border-[var(--border-hairline)] pt-3">
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
-                                  Ajuste manual de duração
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    triggerHaptic("light");
-                                    if (!cardioUseManualDuration) {
-                                      setCardioManualMinutesInput(
-                                        String(
-                                          Math.max(1, Math.round(elapsedSeconds / 60) || 25)
-                                        )
-                                      );
-                                      setCardioUseManualDuration(true);
-                                    } else {
-                                      setCardioUseManualDuration(false);
-                                    }
-                                  }}
-                                  className="pressable-touch inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-3)] px-3 text-[12px] font-semibold text-[var(--text-primary)] active:scale-[0.97]"
-                                >
-                                  <AppIcon name="timer" size={14} />
-                                  <span>
-                                    {cardioUseManualDuration
-                                      ? "Voltar ao relógio"
-                                      : "Editar minutos"}
+                            {/* Manual Time Override (live mode only; fixed mode edits above) */}
+                            {entryMode === "live" && (
+                              <div className="space-y-2 border-t border-[var(--border-hairline)] pt-3">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
+                                    Ajuste manual de duração
                                   </span>
-                                </button>
-                              </div>
-
-                              {cardioUseManualDuration && (
-                                <div className="flex items-center justify-between gap-2 rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-1)] px-3 py-2">
                                   <button
                                     type="button"
-                                    aria-label="Subtrair 5 minutos"
-                                    onClick={() => handleAdjustCardioManualMinutes(-5)}
-                                    className="pressable-touch flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-xl bg-[var(--surface-3)] px-3 text-[13px] font-bold text-[var(--text-primary)] active:scale-[0.97]"
+                                    onClick={() => {
+                                      triggerHaptic("light");
+                                      if (!cardioUseManualDuration) {
+                                        setCardioManualMinutesInput(
+                                          String(
+                                            Math.max(1, Math.round(elapsedSeconds / 60) || 25)
+                                          )
+                                        );
+                                        setCardioUseManualDuration(true);
+                                      } else {
+                                        setCardioUseManualDuration(false);
+                                      }
+                                    }}
+                                    className="pressable-touch inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-3)] px-3 text-[12px] font-semibold text-[var(--text-primary)] active:scale-[0.97]"
                                   >
-                                    -5m
-                                  </button>
-                                  <div className="flex items-baseline gap-1.5">
-                                    <input
-                                      type="text"
-                                      inputMode="numeric"
-                                      pattern="[0-9]*"
-                                      aria-label="Duração manual em minutos"
-                                      value={cardioManualMinutesInput}
-                                      onChange={(e) => {
-                                        const cleaned = e.target.value.replace(/[^\d]/g, "");
-                                        setCardioManualMinutesInput(cleaned);
-                                      }}
-                                      className="font-lcd min-h-[44px] w-20 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-2)] px-2 text-center text-[20px] font-bold text-[var(--text-primary)] focus:border-[var(--accent-mint-border)] focus:outline-none"
-                                    />
-                                    <span className="text-[12px] font-semibold text-[var(--text-secondary)]">
-                                      min
+                                    <AppIcon name="timer" size={14} />
+                                    <span>
+                                      {cardioUseManualDuration
+                                        ? "Voltar ao relógio"
+                                        : "Editar minutos"}
                                     </span>
-                                  </div>
-                                  <button
-                                    type="button"
-                                    aria-label="Adicionar 5 minutos"
-                                    onClick={() => handleAdjustCardioManualMinutes(5)}
-                                    className="pressable-touch flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-xl bg-[var(--surface-3)] px-3 text-[13px] font-bold text-[var(--text-primary)] active:scale-[0.97]"
-                                  >
-                                    +5m
                                   </button>
                                 </div>
-                              )}
-                            </div>
+
+                                {cardioUseManualDuration && (
+                                  <div className="flex items-center justify-between gap-2 rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-1)] px-3 py-2">
+                                    <button
+                                      type="button"
+                                      aria-label="Subtrair 5 minutos"
+                                      onClick={() => handleAdjustCardioManualMinutes(-5)}
+                                      className="pressable-touch flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-xl bg-[var(--surface-3)] px-3 text-[13px] font-bold text-[var(--text-primary)] active:scale-[0.97]"
+                                    >
+                                      -5m
+                                    </button>
+                                    <div className="flex items-baseline gap-1.5">
+                                      <input
+                                        type="text"
+                                        inputMode="numeric"
+                                        pattern="[0-9]*"
+                                        aria-label="Duração manual em minutos"
+                                        value={cardioManualMinutesInput}
+                                        onChange={(e) => {
+                                          const cleaned = e.target.value.replace(/[^\d]/g, "");
+                                          setCardioManualMinutesInput(cleaned);
+                                        }}
+                                        className="font-lcd min-h-[44px] w-20 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-2)] px-2 text-center text-[20px] font-bold text-[var(--text-primary)] focus:border-[var(--accent-mint-border)] focus:outline-none"
+                                      />
+                                      <span className="text-[12px] font-semibold text-[var(--text-secondary)]">
+                                        min
+                                      </span>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      aria-label="Adicionar 5 minutos"
+                                      onClick={() => handleAdjustCardioManualMinutes(5)}
+                                      className="pressable-touch flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-xl bg-[var(--surface-3)] px-3 text-[13px] font-bold text-[var(--text-primary)] active:scale-[0.97]"
+                                    >
+                                      +5m
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            )}
 
                             {/* Calories Override */}
                             <div className="space-y-2 border-t border-[var(--border-hairline)] pt-3">
@@ -2970,8 +3231,49 @@ export function ActiveWorkoutSheet({
                       </div>
                     </div>
 
-                    {/* Apple-style Round Hero Timer Card */}
-                    {(() => {
+                    {/* Apple-style Round Hero Timer Card or Fixed Duration Hero */}
+                    {entryMode === "fixed" ? (
+                      <div className="relative overflow-visible rounded-[30px] border border-[var(--accent-peach)] bg-[var(--surface-1)] p-4 shadow-[var(--shadow-glass)] space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-peach-soft)] px-2.5 py-1 text-[11px] font-bold uppercase tracking-[0.06em] text-[var(--accent-peach)]">
+                            <AppIcon name="kimono" size={13} />
+                            <span>
+                              {bjjStyle === "nogi" ? "No-Gi" : "Gi"} · {selectedBjjTypeLabel}
+                            </span>
+                          </span>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              triggerHaptic("confirm");
+                              handleTimerFinishClick();
+                            }}
+                            className="pressable-touch flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-full bg-[var(--surface-3)] px-3.5 text-[12px] font-semibold text-[var(--text-primary)] hover:bg-[var(--surface-2)] active:scale-[0.96]"
+                          >
+                            <AppIcon name="check" size={14} />
+                            <span>Concluir</span>
+                          </button>
+                        </div>
+
+                        <DurationSlingCard
+                          heading="Duração manual"
+                          valueLabel={`${fixedMinutes} min`}
+                          minutes={fixedMinutes}
+                          sliderKey={`fixed-dur-${fixedSliderSyncKey}`}
+                          idPrefix="fixed-bjj"
+                          accent="peach"
+                          hint
+                          hintText="Arraste as barras ou puxe a bolinha para ajustar os minutos."
+                          onSelectPreset={(mins) => {
+                            setFixedMinutesInput(String(mins));
+                            setFixedSliderSyncKey((k) => k + 1);
+                          }}
+                          onSliderChange={(val) => {
+                            setFixedMinutesInput(String(val));
+                          }}
+                        />
+                      </div>
+                    ) : (() => {
                       const ringSize = 104;
                       const strokeWidth = 9;
                       const radius = (ringSize - strokeWidth) / 2;
@@ -3663,10 +3965,10 @@ export function ActiveWorkoutSheet({
                         : selectedCardioActivity.label
                     } · ${effectiveCardioCalories} kcal`
                   : modality === "jiujitsu"
-                    ? `${formatMmSs(elapsedSeconds)} · ${
+                    ? `${formatMmSs(activeDurationSeconds)} · ${
                         bjjStyle === "nogi" ? "No-Gi" : "Gi"
                       } · ${bjjRoundsCompleted} rounds · ${bjjSubmissions} fin.`
-                    : `${formatMmSs(elapsedSeconds)} · ${stats.liveVolumeKg.toFixed(0)} kg · ${stats.completedWorkingSets} séries válidas`}
+                    : `${formatMmSs(activeDurationSeconds)} · ${stats.liveVolumeKg.toFixed(0)} kg · ${stats.completedWorkingSets} séries válidas`}
               </p>
             </div>
 
@@ -3773,7 +4075,7 @@ export function ActiveWorkoutSheet({
                     </span>
                     <span className="font-lcd font-bold text-[var(--accent-mint-text)]">
                       {bjjRoundsCompleted} rounds ({bjjRoundMinutes}m) ·{" "}
-                      {formatMmSs(elapsedSeconds)}
+                      {formatMmSs(activeDurationSeconds)}
                     </span>
                   </div>
                   <div className="flex items-center justify-between px-4 py-3 text-[14px]">
@@ -3892,5 +4194,20 @@ export function ActiveWorkoutSheet({
         )}
       </div>
     </SpringSheet>
+
+      <WorkoutCompleteModal
+        open={Boolean(completeData)}
+        data={completeData}
+        onClose={() => setCompleteData(null)}
+        onSharedToFeed={() => {
+          setCompleteData((prev) =>
+            prev ? { ...prev, sharedToFeed: true } : prev
+          );
+          if (completeData) {
+            onSaved?.(completeData.session);
+          }
+        }}
+      />
+    </>
   );
 }

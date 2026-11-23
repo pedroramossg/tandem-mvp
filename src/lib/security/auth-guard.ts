@@ -1,5 +1,11 @@
 import { NextResponse } from "next/server";
 import { query, withTransaction } from "@/lib/db/pool";
+import {
+  normalizeAppAccent,
+  normalizeAvatarRingColor,
+  type AppAccentId,
+  type AvatarRingColorId,
+} from "@/lib/theme/appearance";
 import { redactSensitive, writeAuditLog } from "./logger";
 import {
   ACCESS_COOKIE_NAME,
@@ -69,6 +75,8 @@ export interface PublicUserRow {
   email: string;
   display_name: string;
   avatar_url: string | null;
+  accent_color?: string | null;
+  avatar_ring_color?: string | null;
   timezone: string;
   daily_water_goal_ml: number;
   daily_kcal_target: number | null;
@@ -82,6 +90,8 @@ export interface SanitizedUser {
   email: string;
   displayName: string;
   avatarUrl: string | null;
+  accentColor: AppAccentId;
+  avatarRingColor: AvatarRingColorId;
   timezone: string;
   dailyWaterGoalMl: number;
   dailyKcalTarget: number | null;
@@ -96,6 +106,8 @@ export function sanitizeUser(row: PublicUserRow): SanitizedUser {
     email: row.email,
     displayName: row.display_name,
     avatarUrl: row.avatar_url,
+    accentColor: normalizeAppAccent(row.accent_color),
+    avatarRingColor: normalizeAvatarRingColor(row.avatar_ring_color),
     timezone: row.timezone,
     dailyWaterGoalMl: row.daily_water_goal_ml,
     dailyKcalTarget: row.daily_kcal_target,

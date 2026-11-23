@@ -72,13 +72,19 @@ import {
 } from "../src/worker/index";
 import { GET as feedGet } from "../src/app/api/social/feed/route";
 import { POST as postsPost } from "../src/app/api/social/posts/route";
-import { DELETE as postDelete } from "../src/app/api/social/posts/[id]/route";
+import {
+  GET as postGet,
+  DELETE as postDelete,
+} from "../src/app/api/social/posts/[id]/route";
 import { POST as commentsPost } from "../src/app/api/social/comments/route";
 import { POST as reactionsPost } from "../src/app/api/social/reactions/route";
 import {
   GET as nudgesGet,
   POST as nudgesPost,
 } from "../src/app/api/social/nudges/route";
+import { GET as leaderboardGet } from "../src/app/api/social/leaderboard/route";
+import { POST as workoutRoutinePost } from "../src/app/api/workouts/routine/route";
+import { DELETE as workoutSessionDelete } from "../src/app/api/workouts/sessions/[id]/route";
 import {
   GET as pushSubscribeGet,
   POST as pushSubscribePost,
@@ -1828,5 +1834,781 @@ describe("Social Feed Security, IDOR, Push & Worker", () => {
       if (prevCronSecret === undefined) delete process.env.CRON_SECRET;
       else process.env.CRON_SECRET = prevCronSecret;
     }
+  });
+
+  it("blocks cross-couple GET /api/social/posts/[id] IDOR with 403 and resolves meal macros and workout exercises for same-couple posts", async () => {
+    const MEAL_LOG_ID = "880e8400-e29b-41d4-a716-446655440010";
+    const WORKOUT_SESSION_ID = "880e8400-e29b-41d4-a716-446655440011";
+
+    // 1. Invalid UUID -> 400
+    mockActiveSession();
+    const invalidRes = await postGet(
+      new NextRequest("http://localhost:3000/api/social/posts/not-a-uuid", {
+        headers: { cookie: makeAuthCookie() },
+      }),
+      { params: Promise.resolve({ id: "not-a-uuid" }) }
+    );
+    expect(invalidRes.status).toBe(400);
+
+    // 2. Cross-couple post IDOR -> 403 without querying meal_logs or workout_sessions
+    vi.clearAllMocks();
+    mockActiveSession();
+    mockQuery.mockResolvedValueOnce({
+      rows: [
+        {
+          id: POST_1_ID,
+          couple_id: COUPLE_B_ID,
+          author_id: USER_B_ID,
+          post_type: "meal",
+          ref_id: MEAL_LOG_ID,
+          caption: "Almoço secreto",
+          media_url: null,
+          metadata_json: {},
+        },
+      ],
+    });
+    const crossCoupleRes = await postGet(
+      new NextRequest(`http://localhost:3000/api/social/posts/${POST_1_ID}`, {
+        headers: { cookie: makeAuthCookie() },
+      }),
+      { params: Promise.resolve({ id: POST_1_ID }) }
+    );
+    expect(crossCoupleRes.status).toBe(403);
+    expect(
+      mockQuery.mock.calls.some(
+        (call) =>
+          typeof call[0] === "string" &&
+          /(meal_logs|workout_sessions|workout_sets)/i.test(call[0])
+      )
+    ).toBe(false);
+
+    // 3. Same-couple meal post with empty metadata resolves option items and computes macros
+    vi.clearAllMocks();
+    mockActiveSession();
+    mockQuery
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            id: POST_1_ID,
+            couple_id: COUPLE_A_ID,
+            author_id: USER_B_ID,
+            post_type: "meal",
+            ref_id: MEAL_LOG_ID,
+            caption: "Café da manhã",
+            media_url: null,
+            metadata_json: {},
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            id: MEAL_LOG_ID,
+            custom_title: null,
+            is_free_meal: false,
+            slot_name: "Café da Manhã",
+            option_title: "Ovos mexidos com pão",
+            items_json: ["2 ovos mexidos", "2 fatias de pão integral"],
+            est_calories: null,
+            est_protein_g: null,
+            est_carbs_g: null,
+            est_fat_g: null,
+          },
+        ],
+      });
+
+    const mealRes = await postGet(
+      new NextRequest(`http://localhost:3000/api/social/posts/${POST_1_ID}`, {
+        headers: { cookie: makeAuthCookie() },
+      }),
+      { params: Promise.resolve({ id: POST_1_ID }) }
+    );
+    expect(mealRes.status).toBe(200);
+    expect(mealRes.headers.get("cache-control")).toBe("private, no-store");
+    const mealBody = await mealRes.json();
+    expect(mealBody).toMatchObject({
+      id: POST_1_ID,
+      postType: "meal",
+      mealTitle: "Ovos mexidos com pão",
+      slotName: "Café da Manhã",
+      items: ["2 ovos mexidos", "2 fatias de pão integral"],
+      metadata: {},
+    });
+    expect(mealBody.macros).toEqual({
+      calories: 278,
+      proteinG: 18,
+      carbsG: 25,
+      fatG: 12,
+    });
+
+    // 4. Same-couple workout post resolves session + aggregated exercises
+    vi.clearAllMocks();
+    mockActiveSession();
+    mockQuery
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            id: POST_2_ID,
+            couple_id: COUPLE_A_ID,
+            author_id: USER_A_ID,
+            post_type: "workout",
+            ref_id: WORKOUT_SESSION_ID,
+            caption: "Treino A finalizado",
+            media_url: null,
+            metadata_json: {},
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            id: WORKOUT_SESSION_ID,
+            title: "Treino A - Peito",
+            modality: "strength",
+            details_json: {},
+            duration_seconds: 2700,
+            total_volume_kg: "1450.00",
+            notes: "PR no supino",
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            exercise_name: "Crucifixo",
+            weight_kg: "14.00",
+            reps: 12,
+            completed: true,
+          },
+          {
+            exercise_name: "Supino Reto",
+            weight_kg: "60.00",
+            reps: 10,
+            completed: true,
+          },
+          {
+            exercise_name: "supino reto",
+            weight_kg: "70.00",
+            reps: 8,
+            completed: true,
+          },
+        ],
+      });
+
+    const workoutRes = await postGet(
+      new NextRequest(`http://localhost:3000/api/social/posts/${POST_2_ID}`, {
+        headers: { cookie: makeAuthCookie() },
+      }),
+      { params: Promise.resolve({ id: POST_2_ID }) }
+    );
+    expect(workoutRes.status).toBe(200);
+    const workoutBody = await workoutRes.json();
+    expect(workoutBody).toEqual({
+      id: POST_2_ID,
+      postType: "workout",
+      title: "Treino A - Peito",
+      modality: "strength",
+      details: {},
+      durationSeconds: 2700,
+      totalVolumeKg: 1450,
+      notes: "PR no supino",
+      exercises: [
+        {
+          name: "Crucifixo",
+          setsCount: 1,
+          bestWeightKg: 14,
+          totalReps: 12,
+        },
+        {
+          name: "Supino Reto",
+          setsCount: 2,
+          bestWeightKg: 70,
+          totalReps: 18,
+        },
+      ],
+      metadata: {},
+    });
+  });
+
+  it("returns real leaderboard stats for unpaired and paired users with timezone windows and ranking sort", async () => {
+    // 1. Unauthenticated -> 401
+    const unauthRes = await leaderboardGet(
+      new NextRequest("http://localhost:3000/api/social/leaderboard")
+    );
+    expect(unauthRes.status).toBe(401);
+
+    // 2. Unpaired user -> partner: null, coupleStreak: 0, fallback todayMealTarget: 4
+    vi.clearAllMocks();
+    mockActiveSession({ coupleId: null });
+    mockQuery.mockImplementation(async (sql: string) => {
+      if (sql.includes("FROM users u")) {
+        return {
+          rows: [
+            {
+              id: USER_A_ID,
+              display_name: "Pedro",
+              avatar_url: `/api/uploads/avatar_${USER_A_ID}_${FILE_UUID}.webp`,
+              timezone: "America/Sao_Paulo",
+              daily_water_goal_ml: 2500,
+              current_streak: 4,
+              longest_streak: 10,
+              freeze_tokens: 1,
+            },
+          ],
+        };
+      }
+      if (sql.includes("WITH workout_days_7 AS")) {
+        return {
+          rows: [
+            {
+              weekly_workouts: 3,
+              today_workouts: 1,
+              weekly_meals: 10,
+              today_meals_logged: 2,
+              water_goal_days: 2,
+              today_water_ml: 1800,
+              weekly_active_days: 4,
+              today_meal_target: null,
+            },
+          ],
+        };
+      }
+      return { rows: [] };
+    });
+
+    const unpairedRes = await leaderboardGet(
+      new NextRequest("http://localhost:3000/api/social/leaderboard", {
+        headers: { cookie: makeAuthCookie(USER_A_ID, null) },
+      })
+    );
+    expect(unpairedRes.status).toBe(200);
+    expect(unpairedRes.headers.get("cache-control")).toBe("private, no-store");
+    const unpairedBody = await unpairedRes.json();
+
+    // 3*35 + 10*5 + 2*15 + 4*10 + 15 = 105 + 50 + 30 + 40 + 15 = 240
+    expect(unpairedBody.coupleStreak).toBe(0);
+    expect(unpairedBody.partner).toBeNull();
+    expect(unpairedBody.apolloBenchmark).toBe(120);
+    expect(unpairedBody.weekStart).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(unpairedBody.today).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(
+      (Date.parse(`${unpairedBody.today}T00:00:00Z`) -
+        Date.parse(`${unpairedBody.weekStart}T00:00:00Z`)) /
+        86_400_000
+    ).toBe(6);
+    expect(unpairedBody.me).toEqual({
+      userId: USER_A_ID,
+      name: "Pedro",
+      avatarUrl: `/api/uploads/avatar_${USER_A_ID}_${FILE_UUID}.webp`,
+      dailyWaterGoalMl: 2500,
+      currentStreak: 4,
+      longestStreak: 10,
+      freezeTokens: 1,
+      weeklyWorkouts: 3,
+      weeklyMeals: 10,
+      waterGoalDays: 2,
+      weeklyActiveDays: 4,
+      todayMealsLogged: 2,
+      todayMealTarget: 4,
+      todayWorkouts: 1,
+      todayWaterMl: 1800,
+      weeklyScore: 240,
+    });
+    expect(unpairedBody.ranking).toEqual([unpairedBody.me]);
+
+    // 3. Paired user -> ranks partner ahead when weeklyScore is higher, and uses tie-breakers
+    vi.clearAllMocks();
+    mockActiveSession({ coupleId: COUPLE_A_ID });
+    mockQuery.mockImplementation(async (sql: string, params?: unknown[]) => {
+      if (sql.includes("FROM users u")) {
+        return {
+          rows: [
+            {
+              id: USER_A_ID,
+              display_name: "Pedro",
+              avatar_url: "https://evil.com/tracker.png",
+              timezone: "America/Sao_Paulo",
+              daily_water_goal_ml: 2000,
+              current_streak: 2,
+              longest_streak: 7,
+              freeze_tokens: 0,
+            },
+          ],
+        };
+      }
+      if (sql.includes("FROM couples c")) {
+        return {
+          rows: [
+            {
+              couple_streak: 6,
+              partner_id: USER_B_ID,
+              partner_display_name: "Ana",
+              partner_avatar_url: `/api/uploads/avatar_${USER_B_ID}_${FILE_UUID}.webp`,
+              partner_timezone: "UTC",
+              partner_daily_water_goal_ml: 2200,
+              partner_current_streak: 5,
+              partner_longest_streak: 12,
+              partner_freeze_tokens: 2,
+            },
+          ],
+        };
+      }
+      if (sql.includes("WITH workout_days_7 AS")) {
+        const uid = params?.[0];
+        if (uid === USER_A_ID) {
+          // 1*35 + 4*5 + 1*15 + 2*10 + 0 = 90
+          return {
+            rows: [
+              {
+                weekly_workouts: 1,
+                today_workouts: 0,
+                weekly_meals: 4,
+                today_meals_logged: 1,
+                water_goal_days: 1,
+                today_water_ml: 1000,
+                weekly_active_days: 3,
+                today_meal_target: 5,
+              },
+            ],
+          };
+        }
+        if (uid === USER_B_ID) {
+          // 2*35 + 6*5 + 3*15 + 5*10 + 15 = 70 + 30 + 45 + 50 + 15 = 210
+          return {
+            rows: [
+              {
+                weekly_workouts: 2,
+                today_workouts: 1,
+                weekly_meals: 6,
+                today_meals_logged: 3,
+                water_goal_days: 3,
+                today_water_ml: 2200,
+                weekly_active_days: 5,
+                today_meal_target: 3,
+              },
+            ],
+          };
+        }
+      }
+      return { rows: [] };
+    });
+
+    const pairedRes = await leaderboardGet(
+      new NextRequest("http://localhost:3000/api/social/leaderboard", {
+        headers: { cookie: makeAuthCookie(USER_A_ID, COUPLE_A_ID) },
+      })
+    );
+    expect(pairedRes.status).toBe(200);
+    const pairedBody = await pairedRes.json();
+    expect(pairedBody.coupleStreak).toBe(6);
+    expect(pairedBody.me.avatarUrl).toBeNull();
+    expect(pairedBody.me.todayMealTarget).toBe(5);
+    expect(pairedBody.me.weeklyScore).toBe(90);
+    expect(pairedBody.partner).toMatchObject({
+      userId: USER_B_ID,
+      name: "Ana",
+      avatarUrl: `/api/uploads/avatar_${USER_B_ID}_${FILE_UUID}.webp`,
+      todayMealTarget: 3,
+      weeklyScore: 210,
+    });
+    expect(pairedBody.ranking.map((r: { userId: string }) => r.userId)).toEqual([
+      USER_B_ID,
+      USER_A_ID,
+    ]);
+  });
+
+  it("validates and persists imported workout days in POST /api/workouts/routine", async () => {
+    // 1. CSRF mismatch -> 403
+    const csrfRes = await workoutRoutinePost(
+      new NextRequest("http://localhost:3000/api/workouts/routine", {
+        method: "POST",
+        headers: { origin: "https://evil.com", cookie: makeAuthCookie() },
+        body: JSON.stringify({
+          title: "Treino Push",
+          exercises: [{ name: "Supino Reto" }],
+        }),
+      })
+    );
+    expect(csrfRes.status).toBe(403);
+
+    // 2. Unauthenticated -> 401
+    const unauthRes = await workoutRoutinePost(
+      new NextRequest("http://localhost:3000/api/workouts/routine", {
+        method: "POST",
+        headers: {
+          origin: "http://localhost:3000",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          title: "Treino Push",
+          exercises: [{ name: "Supino Reto" }],
+        }),
+      })
+    );
+    expect(unauthRes.status).toBe(401);
+
+    // 3. Invalid payloads -> 400
+    for (const badBody of [
+      { title: "   ", exercises: [{ name: "Supino" }] },
+      { title: "Push", exercises: [] },
+      {
+        title: "Push",
+        exercises: Array.from({ length: 31 }, (_, i) => ({ name: `Ex ${i}` })),
+      },
+      { title: "Push", exercises: [{ name: "Supino", restSeconds: 10 }] },
+      { title: "Push", exercises: [{ name: "Supino", targetSets: 25 }] },
+    ]) {
+      mockActiveSession();
+      const badRes = await workoutRoutinePost(
+        new NextRequest("http://localhost:3000/api/workouts/routine", {
+          method: "POST",
+          headers: {
+            origin: "http://localhost:3000",
+            "content-type": "application/json",
+            cookie: makeAuthCookie(),
+          },
+          body: JSON.stringify(badBody),
+        })
+      );
+      expect(badRes.status).toBe(400);
+    }
+
+    // 4. Existing active routine -> appends workout_days with next sort_order, defaults, invalidates /api/today cache
+    const EXISTING_ROUTINE_ID = "990e8400-e29b-41d4-a716-446655440020";
+    const NEW_DAY_ID_1 = "990e8400-e29b-41d4-a716-446655440021";
+    const txQueries1: Array<{ sql: string; params?: unknown[] }> = [];
+
+    vi.clearAllMocks();
+    mockActiveSession();
+    mockWithTransaction.mockImplementationOnce(async (fn) =>
+      fn({
+        query: vi.fn(async (sql: string, params?: unknown[]) => {
+          txQueries1.push({ sql, params });
+          if (sql.includes("SELECT timezone FROM users")) {
+            return { rows: [{ timezone: "America/Sao_Paulo" }] };
+          }
+          if (sql.includes("FROM workout_routines")) {
+            return { rows: [{ id: EXISTING_ROUTINE_ID }] };
+          }
+          if (sql.includes("MAX(sort_order)")) {
+            return { rows: [{ next_sort_order: 3 }] };
+          }
+          if (sql.includes("INSERT INTO workout_days")) {
+            return { rows: [{ id: NEW_DAY_ID_1 }] };
+          }
+          return { rows: [] };
+        }),
+      })
+    );
+
+    const existingRes = await workoutRoutinePost(
+      new NextRequest("http://localhost:3000/api/workouts/routine", {
+        method: "POST",
+        headers: {
+          origin: "http://localhost:3000",
+          "content-type": "application/json",
+          cookie: makeAuthCookie(),
+        },
+        body: JSON.stringify({
+          title: "  Upper Importado  ",
+          focusMuscles: ["  Peito  ", "Costas"],
+          exercises: [{ name: "  Supino Inclinado  " }],
+        }),
+      })
+    );
+    expect(existingRes.status).toBe(201);
+    expect(existingRes.headers.get("cache-control")).toBe("private, no-store");
+    expect(await existingRes.json()).toEqual({
+      routineId: EXISTING_ROUTINE_ID,
+      dayId: NEW_DAY_ID_1,
+      title: "Upper Importado",
+      exerciseCount: 1,
+    });
+
+    const dayInsert1 = txQueries1.find((q) =>
+      q.sql.includes("INSERT INTO workout_days")
+    );
+    expect(dayInsert1?.sql).toContain("day_of_week");
+    expect(dayInsert1?.params).toEqual([
+      EXISTING_ROUTINE_ID,
+      "Upper Importado",
+      ["Peito", "Costas"],
+      3,
+    ]);
+
+    const exInsert1 = txQueries1.find((q) =>
+      q.sql.includes("INSERT INTO workout_exercises")
+    );
+    expect(exInsert1?.params).toEqual([
+      NEW_DAY_ID_1,
+      ["Supino Inclinado"],
+      ["Geral"],
+      [3],
+      ["8-12"],
+      [90],
+      [0],
+    ]);
+    expect(mockDelCacheKeys).toHaveBeenCalledWith(
+      expect.stringMatching(new RegExp(`^today:${USER_A_ID}:\\d{4}-\\d{2}-\\d{2}$`))
+    );
+
+    // 5. No active routine -> creates "Minha Rotina" and inserts day at sort_order 0
+    const CREATED_ROUTINE_ID = "990e8400-e29b-41d4-a716-446655440030";
+    const NEW_DAY_ID_2 = "990e8400-e29b-41d4-a716-446655440031";
+    const txQueries2: Array<{ sql: string; params?: unknown[] }> = [];
+
+    vi.clearAllMocks();
+    mockActiveSession({ coupleId: null });
+    mockWithTransaction.mockImplementationOnce(async (fn) =>
+      fn({
+        query: vi.fn(async (sql: string, params?: unknown[]) => {
+          txQueries2.push({ sql, params });
+          if (sql.includes("SELECT timezone FROM users")) {
+            return { rows: [{ timezone: "UTC" }] };
+          }
+          if (sql.includes("FROM workout_routines")) {
+            return { rows: [] };
+          }
+          if (sql.includes("INSERT INTO workout_routines")) {
+            return { rows: [{ id: CREATED_ROUTINE_ID }] };
+          }
+          if (sql.includes("MAX(sort_order)")) {
+            return { rows: [{ next_sort_order: 0 }] };
+          }
+          if (sql.includes("INSERT INTO workout_days")) {
+            return { rows: [{ id: NEW_DAY_ID_2 }] };
+          }
+          return { rows: [] };
+        }),
+      })
+    );
+
+    const createdRes = await workoutRoutinePost(
+      new NextRequest("http://localhost:3000/api/workouts/routine", {
+        method: "POST",
+        headers: {
+          origin: "http://localhost:3000",
+          "content-type": "application/json",
+          cookie: makeAuthCookie(USER_A_ID, null),
+        },
+        body: JSON.stringify({
+          title: "Leg Day",
+          exercises: [
+            {
+              name: "Agachamento Livre",
+              targetSets: 4,
+              targetReps: "6-8",
+              muscleGroup: "Quadríceps",
+              restSeconds: 120,
+            },
+            {
+              name: "Mesa Flexora",
+              targetSets: 3,
+              targetReps: "10-12",
+              muscleGroup: "Posterior",
+              restSeconds: 75,
+            },
+          ],
+        }),
+      })
+    );
+    expect(createdRes.status).toBe(201);
+    expect(await createdRes.json()).toEqual({
+      routineId: CREATED_ROUTINE_ID,
+      dayId: NEW_DAY_ID_2,
+      title: "Leg Day",
+      exerciseCount: 2,
+    });
+    const routineInsert2 = txQueries2.find((q) =>
+      q.sql.includes("INSERT INTO workout_routines")
+    );
+    expect(routineInsert2?.params).toEqual([USER_A_ID, "Minha Rotina", ""]);
+  });
+
+  it("enforces CSRF, auth, UUID validation, IDOR ownership, and deletes linked feed posts & cascades session in DELETE /api/workouts/sessions/[id]", async () => {
+    const WORKOUT_SESSION_ID = "880e8400-e29b-41d4-a716-446655440010";
+
+    // 1. CSRF mismatch -> 403
+    const csrfRes = await workoutSessionDelete(
+      new NextRequest(
+        `http://localhost:3000/api/workouts/sessions/${WORKOUT_SESSION_ID}`,
+        {
+          method: "DELETE",
+          headers: { origin: "https://evil.com", cookie: makeAuthCookie() },
+        }
+      ),
+      { params: Promise.resolve({ id: WORKOUT_SESSION_ID }) }
+    );
+    expect(csrfRes.status).toBe(403);
+
+    // 2. Unauthenticated -> 401
+    const unauthRes = await workoutSessionDelete(
+      new NextRequest(
+        `http://localhost:3000/api/workouts/sessions/${WORKOUT_SESSION_ID}`,
+        {
+          method: "DELETE",
+          headers: { origin: "http://localhost:3000" },
+        }
+      ),
+      { params: Promise.resolve({ id: WORKOUT_SESSION_ID }) }
+    );
+    expect(unauthRes.status).toBe(401);
+
+    // 3. Invalid UUID -> 400
+    mockActiveSession();
+    const badIdRes = await workoutSessionDelete(
+      new NextRequest("http://localhost:3000/api/workouts/sessions/not-a-uuid", {
+        method: "DELETE",
+        headers: {
+          origin: "http://localhost:3000",
+          cookie: makeAuthCookie(),
+        },
+      }),
+      { params: Promise.resolve({ id: "not-a-uuid" }) }
+    );
+    expect(badIdRes.status).toBe(400);
+
+    // 4. Missing session -> 404
+    vi.clearAllMocks();
+    mockActiveSession();
+    mockWithTransaction.mockImplementationOnce(async (fn) =>
+      fn({
+        query: vi.fn(async () => ({ rows: [] })),
+      })
+    );
+    const notFoundRes = await workoutSessionDelete(
+      new NextRequest(
+        `http://localhost:3000/api/workouts/sessions/${WORKOUT_SESSION_ID}`,
+        {
+          method: "DELETE",
+          headers: {
+            origin: "http://localhost:3000",
+            cookie: makeAuthCookie(),
+          },
+        }
+      ),
+      { params: Promise.resolve({ id: WORKOUT_SESSION_ID }) }
+    );
+    expect(notFoundRes.status).toBe(404);
+
+    // 5. Another user's session (IDOR) -> 403 + audit log, no deletes
+    vi.clearAllMocks();
+    const idorQueries: string[] = [];
+    mockActiveSession();
+    mockWithTransaction.mockImplementationOnce(async (fn) =>
+      fn({
+        query: vi.fn(async (sql: string) => {
+          idorQueries.push(sql);
+          if (sql.includes("FROM workout_sessions")) {
+            return {
+              rows: [
+                {
+                  id: WORKOUT_SESSION_ID,
+                  user_id: USER_B_ID,
+                  couple_id: COUPLE_A_ID,
+                  started_at: new Date().toISOString(),
+                  finished_at: new Date().toISOString(),
+                },
+              ],
+            };
+          }
+          return { rows: [] };
+        }),
+      })
+    );
+    const idorRes = await workoutSessionDelete(
+      new NextRequest(
+        `http://localhost:3000/api/workouts/sessions/${WORKOUT_SESSION_ID}`,
+        {
+          method: "DELETE",
+          headers: {
+            origin: "http://localhost:3000",
+            cookie: makeAuthCookie(USER_A_ID, COUPLE_A_ID),
+          },
+        }
+      ),
+      { params: Promise.resolve({ id: WORKOUT_SESSION_ID }) }
+    );
+    expect(idorRes.status).toBe(403);
+    expect(idorQueries.some((q) => q.includes("DELETE FROM"))).toBe(false);
+    expect(idorQueries.some((q) => q.includes("INSERT INTO audit_logs"))).toBe(
+      true
+    );
+
+    // 6. Owner deletes session -> deletes linked feed_posts, deletes workout_sessions, evaluates day completion, invalidates caches -> 200 { deletedId }
+    vi.clearAllMocks();
+    const ownerQueries: Array<{ sql: string; params?: unknown[] }> = [];
+    const startedAtIso = "2026-11-23T12:00:00.000Z";
+    mockActiveSession();
+    mockWithTransaction.mockImplementationOnce(async (fn) =>
+      fn({
+        query: vi.fn(async (sql: string, params?: unknown[]) => {
+          ownerQueries.push({ sql, params });
+          if (sql.includes("FROM workout_sessions")) {
+            if (sql.includes("FOR UPDATE")) {
+              return {
+                rows: [
+                  {
+                    id: WORKOUT_SESSION_ID,
+                    user_id: USER_A_ID,
+                    couple_id: COUPLE_A_ID,
+                    started_at: startedAtIso,
+                    finished_at: startedAtIso,
+                  },
+                ],
+              };
+            }
+            return { rows: [{ finished_count: 0 }] };
+          }
+          if (sql.includes("SELECT timezone FROM users")) {
+            return { rows: [{ timezone: "America/Sao_Paulo" }] };
+          }
+          if (sql.includes("FROM diet_plans")) {
+            return {
+              rows: [{ weekly_free_meals_limit: 1, total_active_slots: 4 }],
+            };
+          }
+          if (sql.includes("FROM meal_logs")) {
+            return { rows: [{ logged_slots: 4, free_meals_today: 0 }] };
+          }
+          if (sql.includes("FROM workout_routines")) {
+            return { rows: [{ scheduled_count: 1 }] };
+          }
+          return { rows: [] };
+        }),
+      })
+    );
+
+    const okRes = await workoutSessionDelete(
+      new NextRequest(
+        `http://localhost:3000/api/workouts/sessions/${WORKOUT_SESSION_ID}`,
+        {
+          method: "DELETE",
+          headers: {
+            origin: "http://localhost:3000",
+            cookie: makeAuthCookie(USER_A_ID, COUPLE_A_ID),
+          },
+        }
+      ),
+      { params: Promise.resolve({ id: WORKOUT_SESSION_ID }) }
+    );
+    expect(okRes.status).toBe(200);
+    expect(okRes.headers.get("cache-control")).toBe("private, no-store");
+    expect(await okRes.json()).toEqual({ deletedId: WORKOUT_SESSION_ID });
+
+    const feedPostDel = ownerQueries.find((q) =>
+      q.sql.includes("DELETE FROM feed_posts")
+    );
+    expect(feedPostDel?.params).toEqual([USER_A_ID, WORKOUT_SESSION_ID]);
+
+    const sessionDel = ownerQueries.find((q) =>
+      q.sql.includes("DELETE FROM workout_sessions")
+    );
+    expect(sessionDel?.params).toEqual([WORKOUT_SESSION_ID, USER_A_ID]);
+
+    expect(mockDelCacheKeys).toHaveBeenCalledWith(
+      expect.stringContaining(`today:${USER_A_ID}:2026-11-23`)
+    );
+    expect(mockDelCacheKeys).toHaveBeenCalledWith(`feed:${COUPLE_A_ID}:p1`);
   });
 });

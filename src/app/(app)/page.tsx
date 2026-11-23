@@ -6,12 +6,14 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApolloMascot } from "@/components/apollo/ApolloMascot";
 import { StreakDuelWidget } from "@/components/home/StreakDuelWidget";
+import { emitStreakCelebration } from "@/components/streak/StreakCelebrationModal";
 import { AnimatedNumber } from "@/components/ui/AnimatedNumber";
 import { AppIcon, type AppIconName } from "@/components/ui/AppIcon";
 import { GroupedRow, GroupedSection } from "@/components/ui/GroupedSection";
 import { SkeletonCard } from "@/components/ui/Skeleton";
 import { SpringSheet } from "@/components/ui/SpringSheet";
 import { StickyHeader } from "@/components/ui/StickyHeader";
+import { TandemLogo } from "@/components/ui/TandemLogo";
 import { UserAvatar } from "@/components/ui/UserAvatar";
 import { ActiveWorkoutSheet } from "@/components/workout/ActiveWorkoutSheet";
 import { DynamicIslandTimerPill } from "@/components/workout/LiveActivityTimerCard";
@@ -28,6 +30,7 @@ import {
   showApolloThinking,
 } from "@/lib/feedback-hud";
 import { triggerHaptic } from "@/lib/haptics";
+import { normalizeAvatarRingColor } from "@/lib/theme/appearance";
 import {
   ACTIVE_TIMER_SYNC_EVENT,
   computeTimerClockView,
@@ -376,6 +379,14 @@ export default function HojePage() {
 
       const body = (await res.json().catch(() => ({}))) as {
         log?: MealLogItem;
+        deduplicated?: boolean;
+        streak?: {
+          advanced?: boolean;
+          currentStreak?: number;
+          coupleStreak?: number;
+          coupleAdvanced?: boolean;
+          earnedFreezeToken?: boolean;
+        } | null;
         error?: string;
       };
 
@@ -387,6 +398,15 @@ export default function HojePage() {
       }
 
       showApolloSuccess(`${slot.name} registrado!`, "laugh_wave");
+      if (body?.streak?.advanced === true) {
+        emitStreakCelebration({
+          currentStreak: body.streak.currentStreak ?? 1,
+          coupleStreak: body.streak.coupleStreak ?? 0,
+          coupleAdvanced: Boolean(body.streak.coupleAdvanced),
+          earnedFreezeToken: Boolean(body.streak.earnedFreezeToken),
+          sourceLabel: "Dieta registrada!",
+        });
+      }
       void loadToday();
     } catch {
       setData(previousSnapshot);
@@ -498,6 +518,27 @@ export default function HojePage() {
       .sort((a, b) => a.hour - b.hour);
   }, [data]);
 
+  const myRingColor = normalizeAvatarRingColor(
+    (data?.user as { avatarRingColor?: unknown } | undefined)?.avatarRingColor,
+    "mint"
+  );
+  const partnerRingColor = normalizeAvatarRingColor(
+    (data?.streak.partner as { avatarRingColor?: unknown } | undefined)
+      ?.avatarRingColor,
+    "violet"
+  );
+
+  const brandLink = (
+    <Link
+      href="/tandem"
+      aria-label="Tandem"
+      onClick={() => triggerHaptic("light")}
+      className="pressable-touch inline-flex min-h-[44px] items-center"
+    >
+      <TandemLogo height={18} animated />
+    </Link>
+  );
+
   const settingsLink = (
     <Link
       href="/perfil"
@@ -510,7 +551,7 @@ export default function HojePage() {
           src={data.user.avatarUrl}
           name={data.user.displayName}
           size={40}
-          ring={data.completion.completed ? "mint" : "none"}
+          ring={myRingColor}
         />
       ) : (
         <span className="flex h-10 w-10 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--surface-2)] text-[var(--text-secondary)]">
@@ -523,7 +564,11 @@ export default function HojePage() {
   if (loading) {
     return (
       <div>
-        <StickyHeader title="Hoje" rightAction={settingsLink} />
+        <StickyHeader
+          title="Hoje"
+          leftAction={brandLink}
+          rightAction={settingsLink}
+        />
         <div className="space-y-4 px-4 pt-2">
           <SkeletonCard />
           <SkeletonCard />
@@ -536,7 +581,11 @@ export default function HojePage() {
   if (!data) {
     return (
       <div>
-        <StickyHeader title="Hoje" rightAction={settingsLink} />
+        <StickyHeader
+          title="Hoje"
+          leftAction={brandLink}
+          rightAction={settingsLink}
+        />
         <div className="space-y-4 px-4 pt-4">
           {errorBanner && (
             <div
@@ -600,6 +649,7 @@ export default function HojePage() {
       <StickyHeader
         title="Hoje"
         subtitle={formatPtBrDate(data.localDate)}
+        leftAction={brandLink}
         rightAction={settingsLink}
       />
 
@@ -645,6 +695,8 @@ export default function HojePage() {
           <StreakDuelWidget
             myName={data.user.displayName}
             myAvatarUrl={data.user.avatarUrl}
+            myRingColor={myRingColor}
+            partnerRingColor={partnerRingColor}
             apolloState={data.apolloState}
             me={data.streak.me}
             partner={data.streak.partner}

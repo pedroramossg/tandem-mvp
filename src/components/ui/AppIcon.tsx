@@ -86,7 +86,7 @@ export interface IconSwapProps extends AppIconProps {
   swapKey?: string;
 }
 
-/** Smoothly cross-blurs and scales between icon states (respects reduced motion). */
+/** Smoothly cross-fades and scales between icon states on the GPU (respects reduced motion). */
 export function IconSwap({
   name,
   filled = false,
@@ -118,10 +118,10 @@ export function IconSwap({
       <AnimatePresence mode="popLayout" initial={false}>
         <motion.span
           key={resolvedKey}
-          initial={{ opacity: 0, scale: 0.88, filter: "blur(2px)" }}
-          animate={{ opacity: 1, scale: 1, filter: "blur(0px)" }}
-          exit={{ opacity: 0, scale: 0.88, filter: "blur(2px)" }}
-          transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+          initial={{ opacity: 0, scale: 0.9 }}
+          animate={{ opacity: 1, scale: 1 }}
+          exit={{ opacity: 0, scale: 0.9 }}
+          transition={{ duration: 0.14, ease: [0.23, 1, 0.32, 1] }}
           className="inline-flex items-center justify-center"
         >
           <AppIcon
@@ -399,21 +399,41 @@ function renderIconPaths(name: AppIconName, filled: boolean) {
       );
 
     case "clap":
-      return (
+      return filled ? (
         <>
-          <path d="M8.5 14.5l4-4a1.8 1.8 0 0 1 2.5 2.5l-4 4" />
-          <path d="M10.5 16.5l5.2-5.2a1.8 1.8 0 0 1 2.6 2.5l-4.9 4.9a4.5 4.5 0 0 1-6.4 0l-.5-.5a4.5 4.5 0 0 1 0-6.4l3.8-3.8a1.8 1.8 0 0 1 2.5 2.5" />
-          <path d="M6 4.5v2" />
-          <path d="M3.5 7l1.5 1" />
-          <path d="M9.5 3.5l-.5 2" />
+          <path
+            d="M10.5 4.2c.6 4.7 2.5 6.6 7.2 7.2-4.7.6-6.6 2.5-7.2 7.2-.6-4.7-2.5-6.6-7.2-7.2 4.7-.6 6.6-2.5 7.2-7.2z"
+            fill="currentColor"
+            stroke="none"
+          />
+          <path
+            d="M18.4 2.4c.3 2 1.2 2.9 3.2 3.2-2 .3-2.9 1.2-3.2 3.2-.3-2-1.2-2.9-3.2-3.2 2-.3 2.9-1.2 3.2-3.2z"
+            fill="currentColor"
+            stroke="none"
+          />
+          <path d="M18.4 16v3.2" strokeWidth={1.9} />
+          <path d="M16.8 17.6H20" strokeWidth={1.9} />
+        </>
+      ) : (
+        <>
+          <path d="M10.5 4.5c.6 4.5 2.4 6.3 6.9 6.9-4.5.6-6.3 2.4-6.9 6.9-.6-4.5-2.4-6.3-6.9-6.9 4.5-.6 6.3-2.4 6.9-6.9z" />
+          <path d="M18.4 2.8c.3 1.7 1.1 2.5 2.8 2.8-1.7.3-2.5 1.1-2.8 2.8-.3-1.7-1.1-2.5-2.8-2.8 1.7-.3 2.5-1.1 2.8-2.8z" />
+          <path d="M18.4 16.2V19" />
+          <path d="M17 17.6h2.8" />
         </>
       );
 
     case "flex":
-      return (
+      return filled ? (
+        <path
+          d="M7 19.5h9.2a4.3 4.3 0 0 0 4.3-4.3c0-2.2-1.6-4-3.7-4.3a4.6 4.6 0 0 0-3.2 1.2l-1-3.2.9-.4a1.7 1.7 0 0 0 1.1-1.6V6a1.7 1.7 0 0 0-1.7-1.7h-2.1a1.7 1.7 0 0 0-1.6 1.2L7.7 10a5.2 5.2 0 0 0-3.2 4.8A4.7 4.7 0 0 0 7 19.5z"
+          fill="currentColor"
+          stroke="none"
+        />
+      ) : (
         <>
-          <path d="M6.5 19.5h8a4.5 4.5 0 0 0 4.5-4.5c0-2.1-1.3-3.8-3.2-4.3l-1.1-3.4A2.2 2.2 0 0 0 12.6 5.8h-1.8a2 2 0 0 0-1.9 1.4l-.8 2.7" />
-          <path d="M6.5 19.5A3.5 3.5 0 0 1 3 16v-3.5a2 2 0 0 1 2-2h2.2a2.5 2.5 0 0 1 2.3 1.5c.6 1.4 2 2.2 3.5 2" />
+          <path d="M7 19.5h9.2a4.3 4.3 0 0 0 4.3-4.3c0-2.2-1.6-4-3.7-4.3a4.6 4.6 0 0 0-3.2 1.2l-1-3.2.9-.4a1.7 1.7 0 0 0 1.1-1.6V6a1.7 1.7 0 0 0-1.7-1.7h-2.1a1.7 1.7 0 0 0-1.6 1.2L7.7 10a5.2 5.2 0 0 0-3.2 4.8A4.7 4.7 0 0 0 7 19.5z" />
+          <path d="M9.6 14.8c1.1-1.4 3-2.1 4.8-1.8" />
         </>
       );
 

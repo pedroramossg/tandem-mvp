@@ -1,6 +1,8 @@
 import type { Metadata, Viewport } from "next";
 import { Plus_Jakarta_Sans, Inter, JetBrains_Mono } from "next/font/google";
 import { ApolloFeedbackHud } from "@/components/apollo/ApolloFeedbackHud";
+import { AppLaunchSplash } from "@/components/apollo/AppLaunchSplash";
+import { AccentThemeProvider } from "@/components/pwa/AccentThemeProvider";
 import { ServiceWorkerRegister } from "@/components/pwa/ServiceWorkerRegister";
 import "./globals.css";
 
@@ -45,6 +47,8 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
+  maximumScale: 1,
+  userScalable: false,
   viewportFit: "cover",
   themeColor: [
     { media: "(prefers-color-scheme: light)", color: "#F7F7F9" },
@@ -63,6 +67,8 @@ export default function RootLayout({
       className={`${plusJakartaSans.variable} ${inter.variable} ${jetbrainsMono.variable}`}
     >
       <body className="min-h-dvh antialiased">
+        <AccentThemeProvider />
+        <AppLaunchSplash />
         <ServiceWorkerRegister />
         <ApolloFeedbackHud />
         {children}

@@ -1,4 +1,5 @@
 import type { ApolloState } from "@/components/apollo/apollo-map";
+import type { AppAccentId, AvatarRingColorId } from "@/lib/theme/appearance";
 
 export interface MealOptionItem {
   id: string;
@@ -127,6 +128,8 @@ export interface TodaySummaryResponse {
     id: string;
     displayName: string;
     avatarUrl: string | null;
+    accentColor?: AppAccentId;
+    avatarRingColor?: AvatarRingColorId;
     dailyWaterGoalMl: number;
     dailyKcalTarget: number | null;
     onboardingCompleted: boolean;
@@ -143,6 +146,7 @@ export interface TodaySummaryResponse {
       id: string;
       displayName: string;
       avatarUrl: string | null;
+      avatarRingColor?: AvatarRingColorId;
       currentStreak: number;
       longestStreak: number;
       freezeTokens: number;
@@ -248,6 +252,8 @@ export interface MeProfileResponse {
     email: string;
     displayName: string;
     avatarUrl: string | null;
+    accentColor?: AppAccentId;
+    avatarRingColor?: AvatarRingColorId;
     timezone: string;
     dailyWaterGoalMl: number;
     dailyKcalTarget: number | null;
@@ -266,6 +272,7 @@ export interface MeProfileResponse {
       id: string;
       displayName: string | null;
       avatarUrl: string | null;
+      avatarRingColor?: AvatarRingColorId;
     } | null;
   } | null;
   habitDays?: HabitDayRecord[];
@@ -296,6 +303,7 @@ export interface FeedPostClientItem {
   authorId: string;
   authorName: string;
   authorAvatarUrl: string | null;
+  authorRingColor?: AvatarRingColorId;
   postType: FeedPostType;
   refId: string | null;
   caption: string | null;

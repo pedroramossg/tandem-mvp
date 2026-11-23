@@ -752,6 +752,36 @@ export async function POST(req: NextRequest) {
       if (parsed.data.shareToFeed) {
         const feedCaption =
           parsed.data.caption ?? `${parsed.data.title} finalizado`;
+
+        const exercisesMap = new Map<
+          string,
+          { name: string; setsCount: number; bestWeightKg: number; totalReps: number }
+        >();
+        for (const s of sets) {
+          if (s.completed === false) continue;
+          const trimmedName = s.exerciseName.trim();
+          if (!trimmedName) continue;
+          const key = trimmedName.toLowerCase();
+          const existingEx = exercisesMap.get(key);
+          const weight = Number.isFinite(s.weightKg) && s.weightKg > 0 ? s.weightKg : 0;
+          const reps = Number.isFinite(s.reps) && s.reps > 0 ? s.reps : 0;
+          if (existingEx) {
+            existingEx.setsCount += 1;
+            if (weight > existingEx.bestWeightKg) {
+              existingEx.bestWeightKg = weight;
+            }
+            existingEx.totalReps += reps;
+          } else if (exercisesMap.size < 25) {
+            exercisesMap.set(key, {
+              name: trimmedName,
+              setsCount: 1,
+              bestWeightKg: weight,
+              totalReps: reps,
+            });
+          }
+        }
+        const exercises = Array.from(exercisesMap.values());
+
         const feedRes = await tx.query<{ id: string }>(
           `
           INSERT INTO feed_posts (
@@ -779,6 +809,8 @@ export async function POST(req: NextRequest) {
               setsCount: sets.filter((s) => s.completed ?? true).length,
               modality,
               details: normalizedDetails,
+              exercises,
+              notes: parsed.data.notes ?? null,
             }),
           ]
         );

@@ -16,6 +16,11 @@ import { isOwnedAvatarUrl, parseAvatarUploadId } from "@/lib/security/magic-byte
 import { clearAuthCookies } from "@/lib/security/session";
 import { safeInvalidateFeedCache } from "@/lib/social/feed-helpers";
 import {
+  APP_ACCENT_IDS,
+  AVATAR_RING_COLOR_IDS,
+  normalizeAvatarRingColor,
+} from "@/lib/theme/appearance";
+import {
   getLocalDateInfo,
   normalizeDateString,
   safeInvalidateTodayCache,
@@ -49,6 +54,8 @@ const updateProfileSchema = z
   .object({
     displayName: z.string().trim().min(1).max(60).optional(),
     avatarUrl: z.string().trim().max(240).nullable().optional(),
+    accentColor: z.enum(APP_ACCENT_IDS).optional(),
+    avatarRingColor: z.enum(AVATAR_RING_COLOR_IDS).optional(),
     timezone: z
       .string()
       .trim()
@@ -65,6 +72,8 @@ const updateProfileSchema = z
     (data) =>
       data.displayName !== undefined ||
       data.avatarUrl !== undefined ||
+      data.accentColor !== undefined ||
+      data.avatarRingColor !== undefined ||
       data.timezone !== undefined ||
       data.dailyWaterGoalMl !== undefined ||
       data.dailyKcalTarget !== undefined ||
@@ -82,6 +91,7 @@ interface MeQueryRow extends PublicUserRow {
   partner_id: string | null;
   partner_display_name: string | null;
   partner_avatar_url: string | null;
+  partner_avatar_ring_color?: string | null;
 }
 
 export async function GET(req: NextRequest) {
@@ -98,6 +108,8 @@ export async function GET(req: NextRequest) {
         u.email,
         u.display_name,
         u.avatar_url,
+        u.accent_color,
+        u.avatar_ring_color,
         u.timezone,
         u.daily_water_goal_ml,
         u.daily_kcal_target,
@@ -124,7 +136,12 @@ export async function GET(req: NextRequest) {
           WHEN c.id IS NULL THEN NULL
           WHEN c.partner_a_id = u.id THEN pb.avatar_url
           ELSE pa.avatar_url
-        END AS partner_avatar_url
+        END AS partner_avatar_url,
+        CASE
+          WHEN c.id IS NULL THEN NULL
+          WHEN c.partner_a_id = u.id THEN pb.avatar_ring_color
+          ELSE pa.avatar_ring_color
+        END AS partner_avatar_ring_color
       FROM users u
       LEFT JOIN couples c
         ON c.partner_a_id = u.id OR c.partner_b_id = u.id
@@ -161,6 +178,10 @@ export async function GET(req: NextRequest) {
                 id: row.partner_id,
                 displayName: row.partner_display_name,
                 avatarUrl: row.partner_avatar_url,
+                avatarRingColor: normalizeAvatarRingColor(
+                  row.partner_avatar_ring_color,
+                  "violet"
+                ),
               }
             : null,
         }
@@ -324,13 +345,17 @@ export async function PATCH(req: NextRequest) {
           daily_water_goal_ml = COALESCE($4, daily_water_goal_ml),
           daily_kcal_target = CASE WHEN $5::boolean THEN $6 ELSE daily_kcal_target END,
           notification_prefs = COALESCE($7::jsonb, notification_prefs),
-          avatar_url = CASE WHEN $8::boolean THEN $9 ELSE avatar_url END
+          avatar_url = CASE WHEN $8::boolean THEN $9 ELSE avatar_url END,
+          accent_color = COALESCE($10, accent_color),
+          avatar_ring_color = COALESCE($11, avatar_ring_color)
         WHERE id = $1
         RETURNING
           id,
           email,
           display_name,
           avatar_url,
+          accent_color,
+          avatar_ring_color,
           timezone,
           daily_water_goal_ml,
           daily_kcal_target,
@@ -355,6 +380,8 @@ export async function PATCH(req: NextRequest) {
         data.notificationPrefs ? JSON.stringify(data.notificationPrefs) : null,
         hasAvatarUrl,
         normalizedAvatarUrl,
+        data.accentColor ?? null,
+        data.avatarRingColor ?? null,
       ]
     );
 
@@ -372,7 +399,12 @@ export async function PATCH(req: NextRequest) {
     const newLocalDate = getLocalDateInfo(updated.timezone).localDate;
     await safeInvalidateTodayCache(auth.userId, oldLocalDate, newLocalDate);
     const coupleId = auth.coupleId ?? updated.couple_id ?? null;
-    if (coupleId && (hasAvatarUrl || data.displayName !== undefined)) {
+    if (
+      coupleId &&
+      (hasAvatarUrl ||
+        data.displayName !== undefined ||
+        data.avatarRingColor !== undefined)
+    ) {
       await safeInvalidateFeedCache(coupleId);
     }
 

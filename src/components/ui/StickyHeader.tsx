@@ -9,7 +9,9 @@ import { AppIcon } from "./AppIcon";
 
 export interface StickyHeaderProps {
   title: string;
+  titleNode?: ReactNode;
   condensedTitle?: string;
+  condensedTitleNode?: ReactNode;
   subtitle?: string;
   showBack?: boolean;
   backHref?: string;
@@ -20,7 +22,9 @@ export interface StickyHeaderProps {
 
 export function StickyHeader({
   title,
+  titleNode,
   condensedTitle,
+  condensedTitleNode,
   subtitle,
   showBack = false,
   backHref,
@@ -120,9 +124,15 @@ export function StickyHeader({
             scrolled ? "" : "pointer-events-none"
           }`}
         >
-          <span className="block truncate text-[16px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
-            {condensedTitle ?? title}
-          </span>
+          {condensedTitleNode ? (
+            <span className="flex items-center justify-center">
+              {condensedTitleNode}
+            </span>
+          ) : (
+            <span className="block truncate text-[16px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+              {condensedTitle ?? title}
+            </span>
+          )}
         </motion.div>
 
         <div className="flex min-w-[44px] items-center justify-end">
@@ -143,7 +153,7 @@ export function StickyHeader({
       >
         <div className="pb-3">
           <h1 className="text-[28px] font-bold leading-[1.12] tracking-[-0.04em] text-[var(--text-primary)]">
-            {title}
+            {titleNode ?? title}
           </h1>
           {subtitle && (
             <p className="mt-1 text-[14px] leading-snug text-[var(--text-secondary)]">

@@ -15,6 +15,10 @@ import {
   shiftLocalDate,
 } from "@/lib/streak/engine";
 import {
+  normalizeAppAccent,
+  normalizeAvatarRingColor,
+} from "@/lib/theme/appearance";
+import {
   normalizeWorkoutModality,
   parseSessionDetails,
 } from "@/lib/workouts/modalities";
@@ -25,6 +29,8 @@ interface UserProfileRow {
   id: string;
   display_name: string;
   avatar_url: string | null;
+  accent_color?: string | null;
+  avatar_ring_color?: string | null;
   timezone: string | null;
   daily_water_goal_ml: number;
   daily_kcal_target: number | null;
@@ -45,6 +51,7 @@ interface CouplePartnerRow {
   partner_id: string | null;
   partner_display_name: string | null;
   partner_avatar_url: string | null;
+  partner_avatar_ring_color?: string | null;
   partner_timezone: string | null;
   partner_current_streak: number | null;
   partner_longest_streak: number | null;
@@ -127,6 +134,8 @@ export async function GET(req: NextRequest) {
         id,
         display_name,
         avatar_url,
+        accent_color,
+        avatar_ring_color,
         timezone,
         daily_water_goal_ml,
         daily_kcal_target,
@@ -198,6 +207,7 @@ export async function GET(req: NextRequest) {
               CASE WHEN c.partner_a_id = $1 THEN c.partner_b_id ELSE c.partner_a_id END AS partner_id,
               pu.display_name AS partner_display_name,
               pu.avatar_url AS partner_avatar_url,
+              pu.avatar_ring_color AS partner_avatar_ring_color,
               pu.timezone AS partner_timezone,
               ps.current_streak AS partner_current_streak,
               ps.longest_streak AS partner_longest_streak,
@@ -607,6 +617,11 @@ export async function GET(req: NextRequest) {
         id: userRow.id,
         displayName: userRow.display_name,
         avatarUrl: userRow.avatar_url,
+        accentColor: normalizeAppAccent(userRow.accent_color ?? "mint"),
+        avatarRingColor: normalizeAvatarRingColor(
+          userRow.avatar_ring_color,
+          "mint"
+        ),
         dailyWaterGoalMl: userRow.daily_water_goal_ml,
         dailyKcalTarget: userRow.daily_kcal_target,
         onboardingCompleted: userRow.onboarding_completed,
@@ -624,6 +639,10 @@ export async function GET(req: NextRequest) {
               id: coupleRow.partner_id,
               displayName: coupleRow.partner_display_name ?? "Parceiro(a)",
               avatarUrl: coupleRow.partner_avatar_url,
+              avatarRingColor: normalizeAvatarRingColor(
+                coupleRow.partner_avatar_ring_color,
+                "violet"
+              ),
               currentStreak: partnerCurrentStreak,
               longestStreak: coupleRow.partner_longest_streak ?? 0,
               freezeTokens: coupleRow.partner_freeze_tokens ?? 0,

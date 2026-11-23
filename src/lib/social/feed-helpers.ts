@@ -3,6 +3,10 @@ import { delCacheKeys } from "@/lib/cache/redis";
 import { enqueuePushNotification } from "@/lib/push/queue";
 import { redactSensitive } from "@/lib/security/logger";
 import {
+  normalizeAvatarRingColor,
+  type AvatarRingColorId,
+} from "@/lib/theme/appearance";
+import {
   UUID_PATTERN,
   canAccessUpload,
   parseAvatarUploadId,
@@ -78,6 +82,7 @@ export interface CachedFeedPostItem {
   authorId: string;
   authorName: string;
   authorAvatarUrl: string | null;
+  authorRingColor?: AvatarRingColorId;
   postType: FeedPostType;
   refId: string | null;
   caption: string | null;
@@ -94,6 +99,7 @@ export interface FeedPostItem {
   authorId: string;
   authorName: string;
   authorAvatarUrl: string | null;
+  authorRingColor?: AvatarRingColorId;
   postType: FeedPostType;
   refId: string | null;
   caption: string | null;
@@ -399,6 +405,10 @@ export function toViewerFeedPost(
     authorId: cached.authorId,
     authorName: cached.authorName,
     authorAvatarUrl: sanitizeMediaUrl(cached.authorAvatarUrl),
+    authorRingColor: normalizeAvatarRingColor(
+      cached.authorRingColor,
+      cached.authorId === viewerUserId ? "mint" : "violet"
+    ),
     postType: cached.postType,
     refId: cached.refId,
     caption: cached.caption,

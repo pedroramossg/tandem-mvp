@@ -32,6 +32,16 @@ import {
   showApolloThinking,
 } from "@/lib/feedback-hud";
 import { triggerHaptic } from "@/lib/haptics";
+import {
+  APP_ACCENT_SWATCHES,
+  AVATAR_RING_SWATCHES,
+  emitAppearanceUpdated,
+  normalizeAppAccent,
+  normalizeAvatarRingColor,
+  readStoredAppAccent,
+  type AppAccentId,
+  type AvatarRingColorId,
+} from "@/lib/theme/appearance";
 import type {
   DietDayResponse,
   HabitDayRecord,
@@ -115,6 +125,11 @@ export default function PerfilPage() {
   const [pushPartnerEvents, setPushPartnerEvents] = useState(true);
   const [savingPrefs, setSavingPrefs] = useState(false);
 
+  // Appearance & colors
+  const [accentColor, setAccentColor] = useState<AppAccentId>("mint");
+  const [avatarRingColor, setAvatarRingColor] =
+    useState<AvatarRingColorId>("mint");
+
   // Web Push state
   const [pushConfigured, setPushConfigured] = useState(false);
   const [pushVapidKey, setPushVapidKey] = useState<string | null>(null);
@@ -158,6 +173,23 @@ export default function PerfilPage() {
 
       const meJson = (await meRes.json()) as MeProfileResponse;
       setProfile(meJson);
+      const appearanceUser = meJson.user as {
+        accentColor?: unknown;
+        avatarRingColor?: unknown;
+      };
+      const resolvedAccent = normalizeAppAccent(
+        appearanceUser.accentColor ?? readStoredAppAccent()
+      );
+      const resolvedRing = normalizeAvatarRingColor(
+        appearanceUser.avatarRingColor,
+        "mint"
+      );
+      setAccentColor(resolvedAccent);
+      setAvatarRingColor(resolvedRing);
+      emitAppearanceUpdated({
+        accentColor: resolvedAccent,
+        avatarRingColor: resolvedRing,
+      });
       setTimezone(meJson.user.timezone || "America/Sao_Paulo");
       setWaterGoalMl(String(meJson.user.dailyWaterGoalMl || 2000));
       setKcalTarget(
@@ -324,6 +356,86 @@ export default function PerfilPage() {
       showApolloError(errMsg);
     } finally {
       setAvatarBusy(false);
+    }
+  };
+
+  const handleSelectAccentColor = async (nextAccent: AppAccentId) => {
+    const previousAccent = accentColor;
+    triggerHaptic("light");
+    setAccentColor(nextAccent);
+    emitAppearanceUpdated({ accentColor: nextAccent, avatarRingColor });
+
+    try {
+      const res = await fetch("/api/auth/me", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ accentColor: nextAccent }),
+      });
+
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        setAccentColor(previousAccent);
+        emitAppearanceUpdated({
+          accentColor: previousAccent,
+          avatarRingColor,
+        });
+        triggerHaptic("error");
+        showApolloError(
+          body.error || "Não foi possível salvar a cor de destaque."
+        );
+        return;
+      }
+
+      triggerHaptic("confirm");
+      showApolloSuccess("Cor de destaque atualizada!", "laugh_wave");
+    } catch {
+      setAccentColor(previousAccent);
+      emitAppearanceUpdated({
+        accentColor: previousAccent,
+        avatarRingColor,
+      });
+      triggerHaptic("error");
+      showApolloError("Erro de rede ao salvar cor de destaque.");
+    }
+  };
+
+  const handleSelectAvatarRingColor = async (nextRing: AvatarRingColorId) => {
+    const previousRing = avatarRingColor;
+    triggerHaptic("light");
+    setAvatarRingColor(nextRing);
+    emitAppearanceUpdated({ accentColor, avatarRingColor: nextRing });
+
+    try {
+      const res = await fetch("/api/auth/me", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ avatarRingColor: nextRing }),
+      });
+
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        setAvatarRingColor(previousRing);
+        emitAppearanceUpdated({
+          accentColor,
+          avatarRingColor: previousRing,
+        });
+        triggerHaptic("error");
+        showApolloError(
+          body.error || "Não foi possível salvar a cor da bolinha."
+        );
+        return;
+      }
+
+      triggerHaptic("confirm");
+      showApolloSuccess("Cor da bolinha atualizada!", "laugh_wave");
+    } catch {
+      setAvatarRingColor(previousRing);
+      emitAppearanceUpdated({
+        accentColor,
+        avatarRingColor: previousRing,
+      });
+      triggerHaptic("error");
+      showApolloError("Erro de rede ao salvar cor da bolinha.");
     }
   };
 
@@ -918,7 +1030,7 @@ export default function PerfilPage() {
                             src={profile.user.avatarUrl}
                             name={profile.user.displayName}
                             size={96}
-                            ring="mint"
+                            ring={avatarRingColor}
                           />
                           <span
                             aria-hidden="true"
@@ -1076,7 +1188,7 @@ export default function PerfilPage() {
                     src={profile.user.avatarUrl}
                     name={profile.user.displayName}
                     size={56}
-                    ring="mint"
+                    ring={avatarRingColor}
                   />
                   <span
                     aria-hidden="true"
@@ -1137,7 +1249,14 @@ export default function PerfilPage() {
                       src={profile.couple.partner.avatarUrl}
                       name={profile.couple.partner.displayName}
                       size={44}
-                      ring="violet"
+                      ring={normalizeAvatarRingColor(
+                        (
+                          profile.couple.partner as {
+                            avatarRingColor?: unknown;
+                          }
+                        ).avatarRingColor,
+                        "violet"
+                      )}
                     />
                   }
                   title={`Conectado com ${profile.couple.partner.displayName ?? "seu par"}`}
@@ -1294,6 +1413,154 @@ export default function PerfilPage() {
                   );
                 })()
               )}
+            </GroupedSection>
+
+            {/* Appearance & Colors */}
+            <GroupedSection title="Aparência e Cores">
+              <div className="space-y-3 p-4">
+                <div>
+                  <p className="text-[14px] font-semibold text-[var(--text-primary)]">
+                    Cor de destaque do aplicativo
+                  </p>
+                  <p className="text-[12px] text-[var(--text-secondary)]">
+                    Personaliza botões, progresso e os brilhos do logo Tandem.
+                  </p>
+                </div>
+
+                <div
+                  role="radiogroup"
+                  aria-label="Cor de destaque do aplicativo"
+                  className="grid grid-cols-6 gap-2"
+                >
+                  {APP_ACCENT_SWATCHES.map((swatch) => {
+                    const isSelected = accentColor === swatch.id;
+                    const needsDarkCheck =
+                      swatch.id === "mint" || swatch.id === "gold";
+                    return (
+                      <button
+                        key={swatch.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={isSelected}
+                        aria-label={`Cor de destaque ${swatch.label}`}
+                        onClick={() => void handleSelectAccentColor(swatch.id)}
+                        className="pressable-touch flex min-h-[44px] min-w-[44px] cursor-pointer flex-col items-center justify-center gap-1.5 rounded-2xl py-1 focus-visible:outline-none"
+                      >
+                        <span
+                          className="flex h-9 w-9 items-center justify-center rounded-full transition-transform duration-150"
+                          style={{
+                            backgroundColor: swatch.swatchRgb,
+                            boxShadow: isSelected
+                              ? "0 0 0 2px var(--surface-2), 0 0 0 4px rgb(255, 255, 255), 0 0 0 5px var(--border-hairline-strong)"
+                              : "inset 0 0 0 1px rgba(0, 0, 0, 0.14)",
+                            transform: isSelected ? "scale(1.06)" : "scale(1)",
+                          }}
+                        >
+                          {isSelected && (
+                            <AppIcon
+                              name="check"
+                              size={16}
+                              strokeWidth={2.6}
+                              style={{
+                                color: needsDarkCheck
+                                  ? "rgb(17, 17, 20)"
+                                  : "rgb(255, 255, 255)",
+                              }}
+                            />
+                          )}
+                        </span>
+                        <span
+                          className={`text-[11px] leading-none ${
+                            isSelected
+                              ? "font-semibold text-[var(--text-primary)]"
+                              : "font-medium text-[var(--text-secondary)]"
+                          }`}
+                        >
+                          {swatch.label}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-3 p-4">
+                <div className="flex items-center gap-3.5">
+                  <UserAvatar
+                    src={profile.user.avatarUrl}
+                    name={profile.user.displayName}
+                    size={48}
+                    ring={avatarRingColor}
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[14px] font-semibold text-[var(--text-primary)]">
+                      Bolinha do seu perfil (Feed e Casal)
+                    </p>
+                    <p className="text-[12px] text-[var(--text-secondary)]">
+                      Cor do aro que aparece em volta do seu rosto no Feed e
+                      Leaderboard.
+                    </p>
+                  </div>
+                </div>
+
+                <div
+                  role="radiogroup"
+                  aria-label="Cor da bolinha do perfil"
+                  className="grid grid-cols-7 gap-1.5"
+                >
+                  {AVATAR_RING_SWATCHES.map((swatch) => {
+                    const isSelected = avatarRingColor === swatch.id;
+                    const needsDarkCheck =
+                      swatch.id === "mint" || swatch.id === "gold";
+                    return (
+                      <button
+                        key={swatch.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={isSelected}
+                        aria-label={`Cor da bolinha ${swatch.label}`}
+                        onClick={() =>
+                          void handleSelectAvatarRingColor(swatch.id)
+                        }
+                        className="pressable-touch flex min-h-[44px] min-w-[44px] cursor-pointer flex-col items-center justify-center gap-1.5 rounded-2xl py-1 focus-visible:outline-none"
+                      >
+                        <span
+                          className="flex h-8 w-8 items-center justify-center rounded-full transition-transform duration-150"
+                          style={{
+                            backgroundColor: swatch.swatchRgb,
+                            boxShadow: isSelected
+                              ? "0 0 0 2px var(--surface-2), 0 0 0 4px rgb(255, 255, 255), 0 0 0 5px var(--border-hairline-strong)"
+                              : "inset 0 0 0 1px rgba(0, 0, 0, 0.14)",
+                            transform: isSelected ? "scale(1.06)" : "scale(1)",
+                          }}
+                        >
+                          {isSelected && (
+                            <AppIcon
+                              name="check"
+                              size={15}
+                              strokeWidth={2.6}
+                              style={{
+                                color: needsDarkCheck
+                                  ? "rgb(17, 17, 20)"
+                                  : "rgb(255, 255, 255)",
+                              }}
+                            />
+                          )}
+                        </span>
+                        <span
+                          className={`text-[10px] leading-none ${
+                            isSelected
+                              ? "font-semibold text-[var(--text-primary)]"
+                              : "font-medium text-[var(--text-secondary)]"
+                          }`}
+                        >
+                          {swatch.label}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             </GroupedSection>
 
             {/* Daily Goals & Timezone */}

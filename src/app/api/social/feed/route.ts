@@ -22,6 +22,7 @@ import {
   type FeedCommentItem,
   type FeedPostType,
 } from "@/lib/social/feed-helpers";
+import { normalizeAvatarRingColor } from "@/lib/theme/appearance";
 
 const feedQuerySchema = z
   .object({
@@ -51,6 +52,7 @@ interface FeedPostRow {
   created_at_iso?: string | null;
   author_display_name: string;
   author_avatar_url: string | null;
+  author_avatar_ring_color?: string | null;
 }
 
 interface FeedReactionRow {
@@ -68,6 +70,7 @@ interface FeedCommentRow {
   created_at_iso?: string | null;
   author_display_name: string;
   author_avatar_url: string | null;
+  author_avatar_ring_color?: string | null;
 }
 
 export async function GET(req: NextRequest) {
@@ -168,7 +171,8 @@ export async function GET(req: NextRequest) {
         fp.metadata_json,
         to_char(fp.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at_iso,
         u.display_name AS author_display_name,
-        u.avatar_url AS author_avatar_url
+        u.avatar_url AS author_avatar_url,
+        u.avatar_ring_color AS author_avatar_ring_color
       FROM feed_posts fp
       INNER JOIN users u ON u.id = fp.author_id
       WHERE fp.couple_id = $1
@@ -278,6 +282,13 @@ export async function GET(req: NextRequest) {
       authorId: row.author_id,
       authorName: row.author_display_name,
       authorAvatarUrl: sanitizeMediaUrl(row.author_avatar_url),
+      ...(row.author_avatar_ring_color != null
+        ? {
+            authorRingColor: normalizeAvatarRingColor(
+              row.author_avatar_ring_color
+            ),
+          }
+        : {}),
       postType: row.post_type,
       refId: row.ref_id,
       caption: row.caption ?? null,

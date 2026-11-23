@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { WebVitalsReporter } from "@/components/pwa/WebVitalsReporter";
+import { StreakCelebrationModal } from "@/components/streak/StreakCelebrationModal";
 import { LiquidGlassTabBar } from "@/components/ui/LiquidGlassTabBar";
 
 export default function AppShellLayout({ children }: { children: ReactNode }) {
@@ -11,6 +12,7 @@ export default function AppShellLayout({ children }: { children: ReactNode }) {
         style={{ backgroundImage: "var(--halo-ambient)" }}
       />
       <WebVitalsReporter />
+      <StreakCelebrationModal />
       <main className="relative mx-auto flex min-h-dvh w-full max-w-xl flex-col pb-28">
         {children}
       </main>

@@ -1,12 +1,37 @@
 import type { NextRequest } from "next/server";
-import { query } from "@/lib/db/pool";
+import { z } from "zod";
+import { query, withTransaction } from "@/lib/db/pool";
 import {
   applyRefreshedCookies,
   authenticateRequest,
   jsonNoStore,
 } from "@/lib/security/auth-guard";
+import { csrfForbiddenResponse, verifyCsrf } from "@/lib/security/csrf";
 import { redactSensitive } from "@/lib/security/logger";
-import { getLocalDateInfo } from "@/lib/streak/engine";
+import { parseJsonBody } from "@/lib/security/schemas";
+import { getLocalDateInfo, safeInvalidateTodayCache } from "@/lib/streak/engine";
+
+const importExerciseSchema = z
+  .object({
+    name: z.string().trim().min(1).max(100),
+    targetSets: z.number().int().min(1).max(20).optional().default(3),
+    targetReps: z.string().trim().min(1).max(30).optional().default("8-12"),
+    muscleGroup: z.string().trim().min(1).max(60).optional().default("Geral"),
+    restSeconds: z.number().int().min(15).max(600).optional().default(90),
+  })
+  .strict();
+
+const importWorkoutDaySchema = z
+  .object({
+    title: z.string().trim().min(1).max(80),
+    focusMuscles: z
+      .array(z.string().trim().min(1).max(60))
+      .max(10)
+      .optional()
+      .default([]),
+    exercises: z.array(importExerciseSchema).min(1).max(30),
+  })
+  .strict();
 
 interface RoutineFlatRow {
   routine_id: string;
@@ -156,6 +181,187 @@ export async function GET(req: NextRequest) {
     );
     return applyRefreshedCookies(
       jsonNoStore({ error: "Failed to load workout routine" }, 500),
+      auth
+    );
+  }
+}
+
+export async function POST(req: NextRequest) {
+  if (!verifyCsrf(req)) {
+    return csrfForbiddenResponse();
+  }
+
+  const authResult = await authenticateRequest(req);
+  if (!authResult.ok) {
+    return authResult.response;
+  }
+
+  const auth = authResult.auth;
+
+  const parsed = await parseJsonBody(req, importWorkoutDaySchema);
+  if (!parsed.ok) {
+    return applyRefreshedCookies(parsed.response, auth);
+  }
+
+  const { title, focusMuscles, exercises } = parsed.data;
+
+  try {
+    const result = await withTransaction(async (tx) => {
+      const userRes = await tx.query<{ timezone: string | null }>(
+        `SELECT timezone FROM users WHERE id = $1 LIMIT 1`,
+        [auth.userId]
+      );
+      const timezone = userRes.rows[0]?.timezone ?? null;
+
+      const routineRes = await tx.query<{ id: string }>(
+        `
+        SELECT id
+        FROM workout_routines
+        WHERE user_id = $1 AND is_active = true
+        ORDER BY created_at DESC
+        LIMIT 1
+        FOR UPDATE
+        `,
+        [auth.userId]
+      );
+
+      let routineId = routineRes.rows[0]?.id;
+      if (!routineId) {
+        const createdRoutineRes = await tx.query<{ id: string }>(
+          `
+          INSERT INTO workout_routines (user_id, name, raw_text, is_active)
+          VALUES ($1, $2, $3, true)
+          RETURNING id
+          `,
+          [auth.userId, "Minha Rotina", ""]
+        );
+        routineId = createdRoutineRes.rows[0]?.id;
+        if (!routineId) {
+          throw new Error("Failed to create workout routine");
+        }
+      }
+
+      const sortRes = await tx.query<{ next_sort_order: number }>(
+        `
+        SELECT COALESCE(MAX(sort_order), -1)::int + 1 AS next_sort_order
+        FROM workout_days
+        WHERE routine_id = $1
+        `,
+        [routineId]
+      );
+      const nextSortOrder = Number(sortRes.rows[0]?.next_sort_order ?? 0);
+
+      const dayRes = await tx.query<{ id: string }>(
+        `
+        INSERT INTO workout_days (
+          routine_id,
+          day_of_week,
+          label,
+          focus_muscles,
+          sort_order
+        )
+        VALUES ($1, NULL, $2, $3::text[], $4)
+        RETURNING id
+        `,
+        [routineId, title, focusMuscles, nextSortOrder]
+      );
+      const dayId = dayRes.rows[0]?.id;
+      if (!dayId) {
+        throw new Error("Failed to create workout day");
+      }
+
+      const names = exercises.map((ex) => ex.name);
+      const muscleGroups = exercises.map((ex) => ex.muscleGroup);
+      const targetSetsList = exercises.map((ex) => ex.targetSets);
+      const targetRepsList = exercises.map((ex) => ex.targetReps);
+      const restSecondsList = exercises.map((ex) => ex.restSeconds);
+      const sortOrders = exercises.map((_, idx) => idx);
+
+      await tx.query(
+        `
+        INSERT INTO workout_exercises (
+          day_id,
+          name,
+          muscle_group,
+          target_sets,
+          target_reps,
+          rest_seconds,
+          is_open_slot,
+          notes,
+          sort_order
+        )
+        SELECT
+          $1,
+          t.name,
+          t.muscle_group,
+          t.target_sets,
+          t.target_reps,
+          t.rest_seconds,
+          false,
+          NULL,
+          t.sort_order
+        FROM UNNEST(
+          $2::text[],
+          $3::text[],
+          $4::int[],
+          $5::text[],
+          $6::int[],
+          $7::int[]
+        ) AS t(
+          name,
+          muscle_group,
+          target_sets,
+          target_reps,
+          rest_seconds,
+          sort_order
+        )
+        `,
+        [
+          dayId,
+          names,
+          muscleGroups,
+          targetSetsList,
+          targetRepsList,
+          restSecondsList,
+          sortOrders,
+        ]
+      );
+
+      return {
+        routineId,
+        dayId,
+        title,
+        exerciseCount: exercises.length,
+        timezone,
+      };
+    });
+
+    const localDate = getLocalDateInfo(result.timezone).localDate;
+    await safeInvalidateTodayCache(auth.userId, localDate);
+
+    return applyRefreshedCookies(
+      jsonNoStore(
+        {
+          routineId: result.routineId,
+          dayId: result.dayId,
+          title: result.title,
+          exerciseCount: result.exerciseCount,
+        },
+        201
+      ),
+      auth
+    );
+  } catch (err) {
+    console.error(
+      JSON.stringify(
+        redactSensitive({
+          type: "workout_routine_post_error",
+          error: err,
+        })
+      )
+    );
+    return applyRefreshedCookies(
+      jsonNoStore({ error: "Failed to import workout into routine" }, 500),
       auth
     );
   }
