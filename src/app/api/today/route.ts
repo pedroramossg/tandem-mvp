@@ -14,6 +14,10 @@ import {
   normalizeDateString,
   shiftLocalDate,
 } from "@/lib/streak/engine";
+import {
+  normalizeWorkoutModality,
+  parseSessionDetails,
+} from "@/lib/workouts/modalities";
 
 const TODAY_CACHE_TTL_SECONDS = 60;
 
@@ -98,6 +102,8 @@ interface WorkoutDayFlatRow {
 interface FinishedSessionRow {
   id: string;
   day_id: string | null;
+  modality?: string | null;
+  details_json?: unknown;
   title: string;
   started_at: string | Date;
   finished_at: string | Date;
@@ -310,6 +316,8 @@ export async function GET(req: NextRequest) {
         SELECT
           id,
           day_id,
+          modality,
+          details_json,
           title,
           started_at,
           finished_at,
@@ -460,22 +468,27 @@ export async function GET(req: NextRequest) {
 
     const scheduledDays = Array.from(scheduledDaysMap.values());
     const hasScheduledWorkoutToday = scheduledDays.length > 0;
-    const finishedSessionsToday = finishedSessionsRes.rows.map((s) => ({
-      id: s.id,
-      dayId: s.day_id,
-      title: s.title,
-      startedAt:
-        s.started_at instanceof Date
-          ? s.started_at.toISOString()
-          : String(s.started_at),
-      finishedAt:
-        s.finished_at instanceof Date
-          ? s.finished_at.toISOString()
-          : String(s.finished_at),
-      durationSeconds: s.duration_seconds,
-      totalVolumeKg: Number(s.total_volume_kg),
-      photoUrl: s.photo_url,
-    }));
+    const finishedSessionsToday = finishedSessionsRes.rows.map((s) => {
+      const mod = normalizeWorkoutModality(s.modality);
+      return {
+        id: s.id,
+        dayId: s.day_id,
+        modality: mod,
+        details: parseSessionDetails(mod, s.details_json),
+        title: s.title,
+        startedAt:
+          s.started_at instanceof Date
+            ? s.started_at.toISOString()
+            : String(s.started_at),
+        finishedAt:
+          s.finished_at instanceof Date
+            ? s.finished_at.toISOString()
+            : String(s.finished_at),
+        durationSeconds: s.duration_seconds,
+        totalVolumeKg: Number(s.total_volume_kg),
+        photoUrl: s.photo_url,
+      };
+    });
 
     const mealCompleted = computeDayCompletion({
       loggedSlots: distinctLoggedSlotIds.size,
@@ -515,9 +528,24 @@ export async function GET(req: NextRequest) {
     });
 
     const coupleRow = coupleRes.rows[0];
-    const partnerLocalDate = coupleRow?.partner_id
-      ? getLocalDateInfo(coupleRow.partner_timezone).localDate
+    const partnerDateInfo = coupleRow?.partner_id
+      ? getLocalDateInfo(coupleRow.partner_timezone)
       : null;
+    const partnerLocalDate = partnerDateInfo?.localDate ?? null;
+    let partnerWorkoutsToday = 0;
+    if (coupleRow?.partner_id && partnerDateInfo) {
+      const partnerWorkoutRes = await query<{ finished_count: number }>(
+        `
+        SELECT COUNT(*)::int AS finished_count
+        FROM workout_sessions
+        WHERE user_id = $1
+          AND finished_at IS NOT NULL
+          AND (finished_at AT TIME ZONE $2)::date = $3::date
+        `,
+        [coupleRow.partner_id, partnerDateInfo.timezone, partnerDateInfo.localDate]
+      );
+      partnerWorkoutsToday = partnerWorkoutRes.rows[0]?.finished_count ?? 0;
+    }
     const partnerLastCompleted = normalizeDateString(
       coupleRow?.partner_last_completed_date
     );
@@ -628,6 +656,7 @@ export async function GET(req: NextRequest) {
         routineName: workoutRes.rows[0]?.routine_name ?? null,
         hasScheduledWorkoutToday,
         scheduledDays,
+        partnerWorkoutsToday,
         finishedSessionsToday,
       },
       completion: {

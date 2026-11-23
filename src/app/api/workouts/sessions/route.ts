@@ -25,6 +25,11 @@ import {
   safeEnqueueFeedPostPush,
   safeInvalidateFeedCache,
 } from "@/lib/social/feed-helpers";
+import {
+  normalizeWorkoutModality,
+  parseSessionDetails,
+} from "@/lib/workouts/modalities";
+import type { WorkoutModality, WorkoutSessionDetails } from "@/lib/types/app";
 
 const getSessionsQuerySchema = z
   .object({
@@ -45,9 +50,34 @@ const workoutSetInputSchema = z
   })
   .strict();
 
+const workoutDetailsInputSchema = z
+  .object({
+    // Cardio fields
+    activity: z.string().trim().min(1).max(60).optional(),
+    distanceKm: z.number().min(0).max(500).nullable().optional(),
+    caloriesKcal: z.number().min(0).max(10_000).nullable().optional(),
+    avgHeartRateZone: z.enum(["Z1", "Z2", "Z3", "Z4", "Z5"]).nullable().optional(),
+    inclineOrLevel: z.string().trim().max(40).nullable().optional(),
+    // Jiu-Jitsu fields
+    style: z.enum(["gi", "nogi"]).optional(),
+    sessionType: z.enum(["technique_spar", "sparring", "drills", "open_mat"]).optional(),
+    focus: z.string().trim().max(120).nullable().optional(),
+    rounds: z.number().int().min(0).max(100).nullable().optional(),
+    roundMinutes: z.number().min(0).max(60).nullable().optional(),
+    restMinutes: z.number().min(0).max(30).nullable().optional(),
+    submissions: z.number().int().min(0).max(200).nullable().optional(),
+    // Shared
+    rpe: z.number().min(1).max(10).nullable().optional(),
+  })
+  .strict()
+  .optional()
+  .nullable();
+
 const createWorkoutSessionSchema = z
   .object({
     dayId: z.string().uuid().nullable().optional(),
+    modality: z.enum(["strength", "cardio", "jiujitsu"]).optional().default("strength"),
+    details: workoutDetailsInputSchema,
     title: z.string().trim().min(1).max(120),
     startedAt: z.string().datetime().optional(),
     finishedAt: z.string().datetime().optional(),
@@ -56,13 +86,24 @@ const createWorkoutSessionSchema = z
     notes: z.string().trim().max(1000).nullable().optional(),
     shareToFeed: z.boolean().optional().default(false),
     caption: z.string().trim().max(500).nullable().optional(),
-    sets: z.array(workoutSetInputSchema).min(1).max(200),
+    sets: z.array(workoutSetInputSchema).max(200).optional().default([]),
   })
-  .strict();
+  .strict()
+  .superRefine((data, ctx) => {
+    if (data.modality === "strength" && data.sets.length < 1) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["sets"],
+        message: "Strength workouts require at least one set",
+      });
+    }
+  });
 
 interface SessionBatchRow {
   session_id: string;
   day_id: string | null;
+  modality?: string | null;
+  details_json?: unknown;
   title: string;
   started_at: string | Date;
   finished_at: string | Date | null;
@@ -129,6 +170,8 @@ export async function GET(req: NextRequest) {
         SELECT
           ws.id,
           ws.day_id,
+          ws.modality,
+          ws.details_json,
           ws.title,
           ws.started_at,
           ws.finished_at,
@@ -172,6 +215,8 @@ export async function GET(req: NextRequest) {
       SELECT
         rs.id AS session_id,
         rs.day_id,
+        rs.modality,
+        rs.details_json,
         rs.title,
         rs.started_at,
         rs.finished_at,
@@ -257,34 +302,39 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    const sessions = res.rows.map((row) => ({
-      id: row.session_id,
-      dayId: row.day_id,
-      title: row.title,
-      startedAt:
-        row.started_at instanceof Date
-          ? row.started_at.toISOString()
-          : String(row.started_at),
-      finishedAt: row.finished_at
-        ? row.finished_at instanceof Date
-          ? row.finished_at.toISOString()
-          : String(row.finished_at)
-        : null,
-      durationSeconds: row.duration_seconds,
-      totalVolumeKg: Number(row.total_volume_kg),
-      photoUrl: row.photo_url,
-      notes: row.notes,
-      sets: (row.sets ?? []).map((s) => ({
-        id: s.id,
-        exerciseId: s.exerciseId,
-        exerciseName: s.exerciseName,
-        setNumber: s.setNumber,
-        isWarmup: Boolean(s.isWarmup),
-        weightKg: Number(s.weightKg),
-        reps: s.reps,
-        completed: Boolean(s.completed),
-      })),
-    }));
+    const sessions = res.rows.map((row) => {
+      const modality = normalizeWorkoutModality(row.modality);
+      return {
+        id: row.session_id,
+        dayId: row.day_id,
+        modality,
+        details: parseSessionDetails(modality, row.details_json),
+        title: row.title,
+        startedAt:
+          row.started_at instanceof Date
+            ? row.started_at.toISOString()
+            : String(row.started_at),
+        finishedAt: row.finished_at
+          ? row.finished_at instanceof Date
+            ? row.finished_at.toISOString()
+            : String(row.finished_at)
+          : null,
+        durationSeconds: row.duration_seconds,
+        totalVolumeKg: Number(row.total_volume_kg),
+        photoUrl: row.photo_url,
+        notes: row.notes,
+        sets: (row.sets ?? []).map((s) => ({
+          id: s.id,
+          exerciseId: s.exerciseId,
+          exerciseName: s.exerciseName,
+          setNumber: s.setNumber,
+          isWarmup: Boolean(s.isWarmup),
+          weightKg: Number(s.weightKg),
+          reps: s.reps,
+          completed: Boolean(s.completed),
+        })),
+      };
+    });
 
     return applyRefreshedCookies(
       jsonNoStore({ sessions, previousByExercise }, 200),
@@ -309,6 +359,8 @@ export async function GET(req: NextRequest) {
 interface PersistedSessionRow {
   id: string;
   day_id: string | null;
+  modality?: string | null;
+  details_json?: unknown;
   title: string;
   started_at: string | Date;
   finished_at: string | Date;
@@ -336,6 +388,8 @@ type PostSessionOutcome =
       session: {
         id: string;
         dayId: string | null;
+        modality: WorkoutModality;
+        details: WorkoutSessionDetails;
         title: string;
         startedAt: string;
         finishedAt: string;
@@ -358,6 +412,10 @@ type PostSessionOutcome =
       localDate: string;
       completion: EvaluatedDayCompletion;
       streak: AtomicStreakCheckInResult | null;
+      partnerCacheTarget: {
+        partnerId: string;
+        partnerLocalDate: string;
+      } | null;
       feedNotification: {
         postId: string;
         partnerId: string | null;
@@ -464,7 +522,10 @@ export async function POST(req: NextRequest) {
       0,
       Math.round((finishedAtDate.getTime() - startedAtDate.getTime()) / 1000)
     );
-  const totalVolumeKg = computeWorkoutVolumeKg(parsed.data.sets);
+  const modality: WorkoutModality = parsed.data.modality ?? "strength";
+  const sets = parsed.data.sets ?? [];
+  const totalVolumeKg = computeWorkoutVolumeKg(sets);
+  const normalizedDetails = parseSessionDetails(modality, parsed.data.details);
 
   try {
     const outcome = await withTransaction<PostSessionOutcome>(async (tx) => {
@@ -507,7 +568,7 @@ export async function POST(req: NextRequest) {
 
       const referencedExerciseIds = Array.from(
         new Set(
-          parsed.data.sets
+          sets
             .map((s) => s.exerciseId)
             .filter((id): id is string => Boolean(id))
         )
@@ -566,12 +627,16 @@ export async function POST(req: NextRequest) {
           duration_seconds,
           total_volume_kg,
           photo_url,
-          notes
+          notes,
+          modality,
+          details_json
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb)
         RETURNING
           id,
           day_id,
+          modality,
+          details_json,
           title,
           started_at,
           finished_at,
@@ -591,6 +656,8 @@ export async function POST(req: NextRequest) {
           totalVolumeKg,
           photoCheck.value,
           parsed.data.notes ?? null,
+          modality,
+          JSON.stringify(normalizedDetails),
         ]
       );
 
@@ -599,77 +666,81 @@ export async function POST(req: NextRequest) {
         throw new Error("Failed to persist workout session");
       }
 
-      const exerciseIds = parsed.data.sets.map((s) => s.exerciseId ?? null);
-      const exerciseNames = parsed.data.sets.map((s) => s.exerciseName);
-      const setNumbers = parsed.data.sets.map((s) => s.setNumber);
-      const warmups = parsed.data.sets.map((s) => s.isWarmup);
-      const weights = parsed.data.sets.map((s) => s.weightKg);
-      const repsList = parsed.data.sets.map((s) => s.reps);
-      const completedFlags = parsed.data.sets.map((s) => s.completed);
+      let insertedSetsRows: PersistedSetRow[] = [];
+      if (sets.length > 0) {
+        const exerciseIds = sets.map((s) => s.exerciseId ?? null);
+        const exerciseNames = sets.map((s) => s.exerciseName);
+        const setNumbers = sets.map((s) => s.setNumber);
+        const warmups = sets.map((s) => s.isWarmup ?? false);
+        const weights = sets.map((s) => s.weightKg);
+        const repsList = sets.map((s) => s.reps);
+        const completedFlags = sets.map((s) => s.completed ?? true);
 
-      const insertedSets = await tx.query<PersistedSetRow>(
-        `
-        INSERT INTO workout_sets (
-          session_id,
-          exercise_id,
-          exercise_name,
-          set_number,
-          is_warmup,
-          weight_kg,
-          reps,
-          completed,
-          completed_at
-        )
-        SELECT
-          $1,
-          t.exercise_id,
-          t.exercise_name,
-          t.set_number,
-          t.is_warmup,
-          t.weight_kg,
-          t.reps,
-          t.completed,
-          CASE WHEN t.completed THEN $2::timestamptz ELSE NULL END
-        FROM UNNEST(
-          $3::uuid[],
-          $4::text[],
-          $5::int[],
-          $6::boolean[],
-          $7::numeric[],
-          $8::int[],
-          $9::boolean[]
-        ) AS t(
-          exercise_id,
-          exercise_name,
-          set_number,
-          is_warmup,
-          weight_kg,
-          reps,
-          completed
-        )
-        RETURNING
-          id,
-          exercise_id,
-          exercise_name,
-          set_number,
-          is_warmup,
-          weight_kg,
-          reps,
-          completed,
-          completed_at
-        `,
-        [
-          sessionRow.id,
-          finishedAtDate.toISOString(),
-          exerciseIds,
-          exerciseNames,
-          setNumbers,
-          warmups,
-          weights,
-          repsList,
-          completedFlags,
-        ]
-      );
+        const insertedSets = await tx.query<PersistedSetRow>(
+          `
+          INSERT INTO workout_sets (
+            session_id,
+            exercise_id,
+            exercise_name,
+            set_number,
+            is_warmup,
+            weight_kg,
+            reps,
+            completed,
+            completed_at
+          )
+          SELECT
+            $1,
+            t.exercise_id,
+            t.exercise_name,
+            t.set_number,
+            t.is_warmup,
+            t.weight_kg,
+            t.reps,
+            t.completed,
+            CASE WHEN t.completed THEN $2::timestamptz ELSE NULL END
+          FROM UNNEST(
+            $3::uuid[],
+            $4::text[],
+            $5::int[],
+            $6::boolean[],
+            $7::numeric[],
+            $8::int[],
+            $9::boolean[]
+          ) AS t(
+            exercise_id,
+            exercise_name,
+            set_number,
+            is_warmup,
+            weight_kg,
+            reps,
+            completed
+          )
+          RETURNING
+            id,
+            exercise_id,
+            exercise_name,
+            set_number,
+            is_warmup,
+            weight_kg,
+            reps,
+            completed,
+            completed_at
+          `,
+          [
+            sessionRow.id,
+            finishedAtDate.toISOString(),
+            exerciseIds,
+            exerciseNames,
+            setNumbers,
+            warmups,
+            weights,
+            repsList,
+            completedFlags,
+          ]
+        );
+        insertedSetsRows = insertedSets.rows;
+      }
 
       let pendingFeedPost: {
         postId: string;
@@ -705,7 +776,9 @@ export async function POST(req: NextRequest) {
               title: parsed.data.title,
               durationSeconds,
               totalVolumeKg,
-              setsCount: parsed.data.sets.filter((s) => s.completed).length,
+              setsCount: sets.filter((s) => s.completed ?? true).length,
+              modality,
+              details: normalizedDetails,
             }),
           ]
         );
@@ -757,15 +830,52 @@ export async function POST(req: NextRequest) {
         });
       }
 
-      if (pendingFeedPost && !pendingFeedPost.partnerId && streak?.partnerId) {
-        pendingFeedPost.partnerId = streak.partnerId;
+      let partnerId = streak?.partnerId ?? null;
+      let partnerLocalDate = streak?.partnerLocalDate ?? null;
+
+      if (!partnerId || !partnerLocalDate) {
+        const partnerRes = await tx.query<{
+          partner_id: string | null;
+          partner_timezone: string | null;
+        }>(
+          `
+          SELECT
+            pu.id AS partner_id,
+            pu.timezone AS partner_timezone
+          FROM couples c
+          LEFT JOIN users pu
+            ON pu.id = CASE WHEN c.partner_a_id = $1 THEN c.partner_b_id ELSE c.partner_a_id END
+          WHERE c.id = $2
+          LIMIT 1
+          `,
+          [auth.userId, coupleId]
+        );
+        const pRow = partnerRes.rows[0];
+        if (pRow?.partner_id) {
+          partnerId = pRow.partner_id;
+          partnerLocalDate = getLocalDateInfo(pRow.partner_timezone).localDate;
+        }
       }
+
+      if (pendingFeedPost && !pendingFeedPost.partnerId && partnerId) {
+        pendingFeedPost.partnerId = partnerId;
+      }
+
+      const persistedModality = normalizeWorkoutModality(
+        sessionRow.modality ?? modality
+      );
+      const persistedDetails = parseSessionDetails(
+        persistedModality,
+        sessionRow.details_json ?? normalizedDetails
+      );
 
       return {
         ok: true,
         session: {
           id: sessionRow.id,
           dayId: sessionRow.day_id,
+          modality: persistedModality,
+          details: persistedDetails,
           title: sessionRow.title,
           startedAt:
             sessionRow.started_at instanceof Date
@@ -780,7 +890,7 @@ export async function POST(req: NextRequest) {
           photoUrl: sessionRow.photo_url,
           notes: sessionRow.notes,
         },
-        sets: insertedSets.rows.map((s) => ({
+        sets: insertedSetsRows.map((s) => ({
           id: s.id,
           exerciseId: s.exercise_id,
           exerciseName: s.exercise_name,
@@ -798,6 +908,10 @@ export async function POST(req: NextRequest) {
         localDate: todayInfo.localDate,
         completion,
         streak,
+        partnerCacheTarget:
+          partnerId && partnerLocalDate
+            ? { partnerId, partnerLocalDate }
+            : null,
         feedNotification: pendingFeedPost,
       };
     });
@@ -824,10 +938,10 @@ export async function POST(req: NextRequest) {
         preview: outcome.feedNotification.preview,
       });
     }
-    if (outcome.streak?.partnerId && outcome.streak.partnerLocalDate) {
+    if (outcome.partnerCacheTarget) {
       await safeInvalidateTodayCache(
-        outcome.streak.partnerId,
-        outcome.streak.partnerLocalDate
+        outcome.partnerCacheTarget.partnerId,
+        outcome.partnerCacheTarget.partnerLocalDate
       );
     }
 

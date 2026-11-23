@@ -51,6 +51,30 @@ export interface WorkoutRoutineDay {
   exercises: WorkoutRoutineExercise[];
 }
 
+export type WorkoutModality = "strength" | "cardio" | "jiujitsu";
+
+export interface CardioWorkoutDetails {
+  activity?: string;
+  distanceKm?: number | null;
+  caloriesKcal?: number | null;
+  avgHeartRateZone?: "Z1" | "Z2" | "Z3" | "Z4" | "Z5" | null;
+  inclineOrLevel?: string | null;
+  rpe?: number | null;
+}
+
+export interface JiuJitsuWorkoutDetails {
+  style?: "gi" | "nogi";
+  sessionType?: "technique_spar" | "sparring" | "drills" | "open_mat";
+  focus?: string | null;
+  rounds?: number | null;
+  roundMinutes?: number | null;
+  restMinutes?: number | null;
+  submissions?: number | null;
+  rpe?: number | null;
+}
+
+export type WorkoutSessionDetails = CardioWorkoutDetails | JiuJitsuWorkoutDetails | Record<string, unknown>;
+
 export interface WorkoutSetRecord {
   id: string;
   exerciseId: string | null;
@@ -65,6 +89,8 @@ export interface WorkoutSetRecord {
 export interface WorkoutSessionRecord {
   id: string;
   dayId: string | null;
+  modality?: WorkoutModality;
+  details?: WorkoutSessionDetails | null;
   title: string;
   startedAt: string;
   finishedAt: string | null;
@@ -146,9 +172,12 @@ export interface TodaySummaryResponse {
     routineName: string | null;
     hasScheduledWorkoutToday: boolean;
     scheduledDays: WorkoutRoutineDay[];
+    partnerWorkoutsToday?: number;
     finishedSessionsToday: Array<{
       id: string;
       dayId: string | null;
+      modality?: WorkoutModality;
+      details?: WorkoutSessionDetails | null;
       title: string;
       startedAt: string;
       finishedAt: string;

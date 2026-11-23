@@ -1945,4 +1945,397 @@ describe("Streak Engine & Race Protection", () => {
     );
     expect(day1CoupleUpdate?.params).toEqual([COUPLE_A_ID, 0, null]);
   });
+
+  it("supports multi-modality workouts (cardio & jiujitsu with empty sets), exposes partnerWorkoutsToday, and invalidates partner today cache", async () => {
+    const todaySaoPaulo = getLocalDateInfo("America/Sao_Paulo").localDate;
+
+    // 1. Strength workout with empty sets -> 400
+    mockActiveSession();
+    const emptyStrengthRes = await workoutSessionsPost(
+      new NextRequest("http://localhost:3000/api/workouts/sessions", {
+        method: "POST",
+        headers: {
+          origin: "http://localhost:3000",
+          "content-type": "application/json",
+          cookie: makeAuthCookie(),
+        },
+        body: JSON.stringify({
+          modality: "strength",
+          title: "Treino A",
+          sets: [],
+        }),
+      })
+    );
+    expect(emptyStrengthRes.status).toBe(400);
+
+    // 2. Cardio workout with sets: [] -> 201, skips workout_sets insert, persists details_json + feed metadata, advances streak
+    let cardioSetsInserted = false;
+    let cardioFeedMetadata: Record<string, unknown> | null = null;
+    let cardioInsertParams: unknown[] = [];
+
+    mockActiveSession();
+    mockWithTransaction.mockImplementationOnce(async (fn) =>
+      fn({
+        query: vi.fn(async (sql: string, params: unknown[] = []) => {
+          if (sql.includes("FROM users WHERE id")) {
+            return { rows: [{ timezone: "America/Sao_Paulo" }] };
+          }
+          if (sql.includes("INSERT INTO workout_sessions")) {
+            cardioInsertParams = params;
+            return {
+              rows: [
+                {
+                  id: "cccccccc-1111-4111-8111-111111111111",
+                  day_id: null,
+                  modality: String(params[10]),
+                  details_json: JSON.parse(String(params[11])),
+                  title: String(params[3]),
+                  started_at: String(params[4]),
+                  finished_at: String(params[5]),
+                  duration_seconds: Number(params[6]),
+                  total_volume_kg: Number(params[7]),
+                  photo_url: null,
+                  notes: null,
+                },
+              ],
+            };
+          }
+          if (sql.includes("INSERT INTO workout_sets")) {
+            cardioSetsInserted = true;
+            return { rows: [] };
+          }
+          if (sql.includes("INSERT INTO feed_posts")) {
+            cardioFeedMetadata = JSON.parse(String(params[5]));
+            return { rows: [{ id: "feed-cardio-1" }] };
+          }
+          if (sql.includes("INNER JOIN couples c")) {
+            return { rows: [{ display_name: "Pedro", partner_id: USER_B_ID }] };
+          }
+          if (sql.includes("FROM diet_plans")) {
+            return { rows: [{ weekly_free_meals_limit: 1, total_active_slots: 5 }] };
+          }
+          if (sql.includes("FROM meal_logs") && sql.includes("logged_slots")) {
+            return { rows: [{ logged_slots: 4, free_meals_today: 0 }] };
+          }
+          if (sql.includes("FROM meal_logs") && sql.includes("free_meals_week")) {
+            return { rows: [{ free_meals_week: 0 }] };
+          }
+          if (sql.includes("FROM workout_routines")) {
+            return { rows: [{ scheduled_count: 1 }] };
+          }
+          if (sql.includes("FROM workout_sessions")) {
+            return { rows: [{ finished_count: 1 }] };
+          }
+          if (sql.includes("FROM couples") && sql.includes("FOR UPDATE")) {
+            return {
+              rows: [
+                {
+                  id: COUPLE_A_ID,
+                  partner_a_id: USER_A_ID,
+                  partner_b_id: USER_B_ID,
+                  couple_streak: 0,
+                  last_both_completed_date: null,
+                },
+              ],
+            };
+          }
+          if (sql.includes("FROM user_streaks") && sql.includes("FOR UPDATE")) {
+            return {
+              rows: [
+                {
+                  user_id: USER_A_ID,
+                  current_streak: 0,
+                  longest_streak: 0,
+                  freeze_tokens: 0,
+                  last_completed_date: null,
+                },
+              ],
+            };
+          }
+          if (sql.includes("LEFT JOIN user_streaks")) {
+            return {
+              rows: [
+                {
+                  last_completed_date: null,
+                  partner_timezone: "America/Sao_Paulo",
+                },
+              ],
+            };
+          }
+          return { rows: [] };
+        }),
+      })
+    );
+
+    const cardioRes = await workoutSessionsPost(
+      new NextRequest("http://localhost:3000/api/workouts/sessions", {
+        method: "POST",
+        headers: {
+          origin: "http://localhost:3000",
+          "content-type": "application/json",
+          cookie: makeAuthCookie(),
+        },
+        body: JSON.stringify({
+          modality: "cardio",
+          title: "Corrida no Parque",
+          durationSeconds: 1800,
+          shareToFeed: true,
+          sets: [],
+          details: {
+            activity: "corrida",
+            distanceKm: 5.2,
+            caloriesKcal: 420,
+            avgHeartRateZone: "Z3",
+            rpe: 7,
+          },
+        }),
+      })
+    );
+    expect(cardioRes.status).toBe(201);
+    const cardioJson = await cardioRes.json();
+    expect(cardioSetsInserted).toBe(false);
+    expect(cardioInsertParams[10]).toBe("cardio");
+    expect(cardioJson.session.modality).toBe("cardio");
+    expect(cardioJson.session.details).toEqual({
+      activity: "corrida",
+      distanceKm: 5.2,
+      caloriesKcal: 420,
+      avgHeartRateZone: "Z3",
+      rpe: 7,
+    });
+    expect(cardioJson.sets).toEqual([]);
+    expect(cardioJson.completion.workoutCompleted).toBe(true);
+    expect(cardioJson.completion.completed).toBe(true);
+    expect(cardioJson.streak.currentStreak).toBe(1);
+    expect(cardioFeedMetadata).toMatchObject({
+      title: "Corrida no Parque",
+      durationSeconds: 1800,
+      totalVolumeKg: 0,
+      setsCount: 0,
+      modality: "cardio",
+      details: {
+        activity: "corrida",
+        distanceKm: 5.2,
+        caloriesKcal: 420,
+        avgHeartRateZone: "Z3",
+        rpe: 7,
+      },
+    });
+
+    // 3. Jiu-Jitsu workout when streak does NOT advance (diet incomplete) still invalidates partner's today cache
+    let bjjSetsInserted = false;
+    mockDelCacheKeys.mockClear();
+    mockActiveSession();
+    mockWithTransaction.mockImplementationOnce(async (fn) =>
+      fn({
+        query: vi.fn(async (sql: string, params: unknown[] = []) => {
+          if (sql.includes("FROM users WHERE id")) {
+            return { rows: [{ timezone: "America/Sao_Paulo" }] };
+          }
+          if (sql.includes("INSERT INTO workout_sessions")) {
+            return {
+              rows: [
+                {
+                  id: "dddddddd-1111-4111-8111-111111111111",
+                  day_id: null,
+                  modality: String(params[10]),
+                  details_json: JSON.parse(String(params[11])),
+                  title: String(params[3]),
+                  started_at: String(params[4]),
+                  finished_at: String(params[5]),
+                  duration_seconds: Number(params[6]),
+                  total_volume_kg: Number(params[7]),
+                  photo_url: null,
+                  notes: null,
+                },
+              ],
+            };
+          }
+          if (sql.includes("INSERT INTO workout_sets")) {
+            bjjSetsInserted = true;
+            return { rows: [] };
+          }
+          if (sql.includes("FROM diet_plans")) {
+            return { rows: [{ weekly_free_meals_limit: 1, total_active_slots: 5 }] };
+          }
+          if (sql.includes("FROM meal_logs") && sql.includes("logged_slots")) {
+            return { rows: [{ logged_slots: 1, free_meals_today: 0 }] };
+          }
+          if (sql.includes("FROM meal_logs") && sql.includes("free_meals_week")) {
+            return { rows: [{ free_meals_week: 0 }] };
+          }
+          if (sql.includes("FROM workout_routines")) {
+            return { rows: [{ scheduled_count: 0 }] };
+          }
+          if (sql.includes("FROM workout_sessions")) {
+            return { rows: [{ finished_count: 2 }] };
+          }
+          if (sql.includes("FROM couples c")) {
+            return {
+              rows: [
+                {
+                  partner_id: USER_B_ID,
+                  partner_timezone: "America/Sao_Paulo",
+                },
+              ],
+            };
+          }
+          return { rows: [] };
+        }),
+      })
+    );
+
+    const bjjRes = await workoutSessionsPost(
+      new NextRequest("http://localhost:3000/api/workouts/sessions", {
+        method: "POST",
+        headers: {
+          origin: "http://localhost:3000",
+          "content-type": "application/json",
+          cookie: makeAuthCookie(),
+        },
+        body: JSON.stringify({
+          modality: "jiujitsu",
+          title: "Treino de Jiu-Jitsu",
+          durationSeconds: 3600,
+          sets: [],
+          details: {
+            style: "gi",
+            sessionType: "technique_spar",
+            focus: "Guarda",
+            rounds: 6,
+            roundMinutes: 5,
+            restMinutes: 1,
+            submissions: 2,
+            rpe: 8,
+          },
+        }),
+      })
+    );
+    expect(bjjRes.status).toBe(201);
+    const bjjJson = await bjjRes.json();
+    expect(bjjSetsInserted).toBe(false);
+    expect(bjjJson.streak).toBeNull();
+    expect(bjjJson.session.modality).toBe("jiujitsu");
+    expect(bjjJson.session.details).toEqual({
+      style: "gi",
+      sessionType: "technique_spar",
+      focus: "Guarda",
+      rounds: 6,
+      roundMinutes: 5,
+      restMinutes: 1,
+      submissions: 2,
+      rpe: 8,
+    });
+    expect(mockDelCacheKeys).toHaveBeenCalledWith(`today:${USER_A_ID}:${todaySaoPaulo}`);
+    expect(mockDelCacheKeys).toHaveBeenCalledWith(`today:${USER_B_ID}:${todaySaoPaulo}`);
+
+    // 4. GET /api/workouts/sessions returns modality and parsed details
+    vi.clearAllMocks();
+    mockActiveSession();
+    mockQuery.mockResolvedValueOnce({
+      rows: [
+        {
+          session_id: "dddddddd-1111-4111-8111-111111111111",
+          day_id: null,
+          modality: "jiujitsu",
+          details_json: { style: "nogi", rounds: 5 },
+          title: "No-Gi",
+          started_at: "2026-11-22T18:00:00.000Z",
+          finished_at: "2026-11-22T19:00:00.000Z",
+          duration_seconds: 3600,
+          total_volume_kg: "0.00",
+          photo_url: null,
+          notes: null,
+          sets: [],
+          previous_sets: [],
+        },
+      ],
+    });
+    const sessionsListRes = await workoutSessionsGet(
+      new NextRequest("http://localhost:3000/api/workouts/sessions", {
+        headers: { cookie: makeAuthCookie() },
+      })
+    );
+    expect(sessionsListRes.status).toBe(200);
+    const sessionsListJson = await sessionsListRes.json();
+    expect(sessionsListJson.sessions[0].modality).toBe("jiujitsu");
+    expect(sessionsListJson.sessions[0].details).toEqual({ style: "nogi", rounds: 5 });
+
+    // 5. GET /api/today returns modality/details in finishedSessionsToday and partnerWorkoutsToday
+    vi.clearAllMocks();
+    mockGetCachedJson.mockResolvedValueOnce(null);
+    mockActiveSession();
+    mockQuery.mockImplementation(async (sql: string) => {
+      if (sql.includes("FROM users")) {
+        return {
+          rows: [
+            {
+              id: USER_A_ID,
+              display_name: "Pedro",
+              avatar_url: null,
+              timezone: "America/Sao_Paulo",
+              daily_water_goal_ml: 2000,
+              daily_kcal_target: null,
+              onboarding_completed: true,
+            },
+          ],
+        };
+      }
+      if (sql.includes("FROM couples")) {
+        return {
+          rows: [
+            {
+              couple_id: COUPLE_A_ID,
+              couple_streak: 1,
+              last_both_completed_date: null,
+              partner_id: USER_B_ID,
+              partner_display_name: "Ana",
+              partner_avatar_url: null,
+              partner_timezone: "America/Sao_Paulo",
+              partner_current_streak: 1,
+              partner_longest_streak: 1,
+              partner_freeze_tokens: 0,
+              partner_last_completed_date: null,
+            },
+          ],
+        };
+      }
+      if (sql.includes("SELECT COUNT(*)::int AS finished_count")) {
+        return { rows: [{ finished_count: 2 }] };
+      }
+      if (sql.includes("FROM workout_sessions") && sql.includes("modality")) {
+        return {
+          rows: [
+            {
+              id: "cccccccc-1111-4111-8111-111111111111",
+              day_id: null,
+              modality: "cardio",
+              details_json: { activity: "bike", distanceKm: 12.5 },
+              title: "Bike",
+              started_at: "2026-11-22T12:00:00.000Z",
+              finished_at: "2026-11-22T12:40:00.000Z",
+              duration_seconds: 2400,
+              total_volume_kg: "0",
+              photo_url: null,
+            },
+          ],
+        };
+      }
+      return { rows: [] };
+    });
+
+    const todayWithModalities = await todayGet(
+      new NextRequest("http://localhost:3000/api/today", {
+        headers: { cookie: makeAuthCookie() },
+      })
+    );
+    expect(todayWithModalities.status).toBe(200);
+    const todayBody = await todayWithModalities.json();
+    expect(todayBody.workout.partnerWorkoutsToday).toBe(2);
+    expect(todayBody.workout.finishedSessionsToday[0].modality).toBe("cardio");
+    expect(todayBody.workout.finishedSessionsToday[0].details).toEqual({
+      activity: "bike",
+      distanceKm: 12.5,
+    });
+  });
 });
