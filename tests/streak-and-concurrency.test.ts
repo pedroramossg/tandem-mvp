@@ -185,6 +185,106 @@ describe("Streak Engine & Race Protection", () => {
     expect(computeMidnightRolloverState({ currentStreak: 8, freezeTokens: 1 }, false)).toEqual({ currentStreak: 8, freezeTokens: 1, resetCouple: false });
   });
 
+  it("grants Friday grace so missing Friday workout or Friday entirely never breaks individual or couple streak", async () => {
+    // 1. Friday scheduled workout missed + 80% diet completed -> day completes
+    expect(
+      computeDayCompletion({
+        loggedSlots: 4,
+        totalActiveSlots: 5,
+        hasScheduledWorkoutToday: true,
+        finishedWorkoutsToday: 0,
+        dayOfWeek: 5,
+      })
+    ).toBe(true);
+    // Monday with same input still requires workout
+    expect(
+      computeDayCompletion({
+        loggedSlots: 4,
+        totalActiveSlots: 5,
+        hasScheduledWorkoutToday: true,
+        finishedWorkoutsToday: 0,
+        dayOfWeek: 1,
+      })
+    ).toBe(false);
+
+    // 2. Rollover evaluating Friday (2026-11-27 is Friday) with 0 freeze tokens preserves streak & couple
+    expect(
+      computeMidnightRolloverState({ currentStreak: 5, freezeTokens: 0 }, true, "2026-11-27")
+    ).toEqual({ currentStreak: 5, freezeTokens: 0, resetCouple: false });
+
+    // Saturday (2026-11-28) with 0 freeze tokens still resets
+    expect(
+      computeMidnightRolloverState({ currentStreak: 5, freezeTokens: 0 }, true, "2026-11-28")
+    ).toEqual({ currentStreak: 0, freezeTokens: 0, resetCouple: true });
+
+    // 3. Thursday check-in (2026-11-26) connects consecutively across missed Friday into Saturday (2026-11-28)
+    const satState = applyConcurrentSafeCheckIn(
+      { currentStreak: 5, longestStreak: 5, freezeTokens: 0, lastCompletedDate: "2026-11-26" },
+      "2026-11-28"
+    );
+    expect(satState.currentStreak).toBe(6);
+    expect(satState.lastCompletedDate).toBe("2026-11-28");
+
+    // 4. Atomic check-in on Saturday preserves couple_streak when Friday was missed without freeze
+    const queries: string[] = [];
+    const tx = {
+      query: vi.fn(async (sql: string) => {
+        queries.push(sql);
+        if (sql.includes("FROM couples") && sql.includes("FOR UPDATE")) {
+          return {
+            rows: [
+              {
+                id: COUPLE_A_ID,
+                partner_a_id: USER_A_ID,
+                partner_b_id: USER_B_ID,
+                couple_streak: 5,
+                last_both_completed_date: "2026-11-26", // Thursday
+              },
+            ],
+          };
+        }
+        if (sql.includes("FROM user_streaks") && sql.includes("FOR UPDATE")) {
+          return {
+            rows: [
+              {
+                user_id: USER_A_ID,
+                current_streak: 5,
+                longest_streak: 5,
+                freeze_tokens: 0,
+                last_completed_date: "2026-11-26", // Thursday
+              },
+            ],
+          };
+        }
+        if (sql.includes("LEFT JOIN user_streaks") && !sql.includes("FOR UPDATE")) {
+          return {
+            rows: [
+              {
+                last_completed_date: "2026-11-28", // Partner also completed Saturday
+                current_streak: 6,
+                partner_timezone: "America/Sao_Paulo",
+              },
+            ],
+          };
+        }
+        if (sql.includes("UPDATE couples") && sql.includes("couple_streak = couple_streak + 1")) {
+          return { rows: [{ couple_streak: 6 }] };
+        }
+        return { rows: [] };
+      }),
+    } as unknown as QueryableClient;
+
+    const coupleRes = await applyAtomicStreakCheckIn(tx, {
+      userId: USER_A_ID,
+      coupleId: COUPLE_A_ID,
+      localDate: "2026-11-28", // Saturday
+    });
+    expect(coupleRes.currentStreak).toBe(6);
+    expect(coupleRes.coupleStreak).toBe(6);
+    expect(coupleRes.coupleAdvanced).toBe(true);
+    expect(queries.some((s) => s.includes("couple_streak = 0"))).toBe(false);
+  });
+
   it("increments streak only once under 5 concurrent check-in calls", async () => {
     let state: {
       currentStreak: number;
@@ -298,10 +398,10 @@ describe("Streak Engine & Race Protection", () => {
   it("resets stale couple_streak before advancing when a missed-day check-in happens before midnight rollover cron", async () => {
     const coupleState = {
       couple_streak: 5,
-      last_both_completed_date: "2026-11-19",
+      last_both_completed_date: "2026-11-20",
     };
     const partnerState = {
-      last_completed_date: "2026-11-19", // missed 2026-11-20!
+      last_completed_date: "2026-11-20", // missed Saturday 2026-11-21 (non-Friday)!
       current_streak: 5,
       partner_timezone: "America/Sao_Paulo",
     };
@@ -310,10 +410,10 @@ describe("Streak Engine & Race Protection", () => {
       current_streak: 5,
       longest_streak: 5,
       freeze_tokens: 0,
-      last_completed_date: "2026-11-19", // missed 2026-11-20!
+      last_completed_date: "2026-11-20", // missed Saturday 2026-11-21 (non-Friday)!
     };
 
-    const refNow = new Date("2026-11-21T12:00:00.000Z");
+    const refNow = new Date("2026-11-22T12:00:00.000Z");
 
     const buildTx = (actingUserId: string): QueryableClient =>
       ({
@@ -387,22 +487,22 @@ describe("Streak Engine & Race Protection", () => {
         }),
       }) as unknown as QueryableClient;
 
-    // Partner A checks in on 2026-11-21 before rollover cron -> couple_streak resets to 0
+    // Partner A checks in on Sunday 2026-11-22 after missing Saturday -> couple_streak resets to 0
     const resA = await applyAtomicStreakCheckIn(buildTx(USER_A_ID), {
       userId: USER_A_ID,
       coupleId: COUPLE_A_ID,
-      localDate: "2026-11-21",
+      localDate: "2026-11-22",
       referenceDate: refNow,
     });
     expect(resA.currentStreak).toBe(1);
     expect(resA.coupleStreak).toBe(0);
     expect(coupleState.couple_streak).toBe(0);
 
-    // Partner B also checks in on 2026-11-21 -> couple_streak becomes 1 (NEVER inflated 5 -> 6)
+    // Partner B also checks in on Sunday 2026-11-22 -> couple_streak becomes 1 (NEVER inflated 5 -> 6)
     const resB = await applyAtomicStreakCheckIn(buildTx(USER_B_ID), {
       userId: USER_B_ID,
       coupleId: COUPLE_A_ID,
-      localDate: "2026-11-21",
+      localDate: "2026-11-22",
       referenceDate: refNow,
     });
     expect(resB.currentStreak).toBe(1);

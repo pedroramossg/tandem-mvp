@@ -66,7 +66,7 @@ export default function RootLayout({
       lang="pt-BR"
       className={`${plusJakartaSans.variable} ${inter.variable} ${jetbrainsMono.variable}`}
     >
-      <body className="min-h-dvh antialiased">
+      <body className="min-h-full antialiased">
         <AccentThemeProvider />
         <AppLaunchSplash />
         <ServiceWorkerRegister />

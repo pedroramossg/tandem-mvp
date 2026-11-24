@@ -703,6 +703,7 @@ export default function HojePage() {
             coupleStreak={data.streak.coupleStreak}
             weekDays={data.streak.weekDays ?? []}
             todaySummary={{
+              dayOfWeek: data.dayOfWeek,
               loggedSlotsCount: data.diet.loggedSlotsCount,
               totalSlots,
               requiredSlots: data.diet.requiredSlotsForCompletion,

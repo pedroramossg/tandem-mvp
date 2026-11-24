@@ -33,6 +33,8 @@ export interface DayCompletionInput {
   weeklyFreeMealsLimit?: number;
   hasScheduledWorkoutToday: boolean;
   finishedWorkoutsToday: number;
+  /** Local weekday (`0 = Sun .. 5 = Fri .. 6 = Sat`); Friday grants workout grace. */
+  dayOfWeek?: number;
 }
 
 export interface StreakState {
@@ -126,6 +128,40 @@ export function shiftLocalDate(localDate: string, deltaDays: number): string {
   const [y, m, d] = localDate.split("-").map((part) => Number.parseInt(part, 10));
   const shifted = new Date(Date.UTC(y, m - 1, d + deltaDays));
   return shifted.toISOString().slice(0, 10);
+}
+
+/**
+ * Returns `0 = Sun .. 5 = Fri .. 6 = Sat` for a normalized `YYYY-MM-DD` local date.
+ */
+export function getIsoDateDayOfWeek(localDate: string): number {
+  const [y, m, d] = localDate.split("-").map((part) => Number.parseInt(part, 10));
+  return new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+}
+
+/**
+ * Friday (`dayOfWeek === 5`) receives weekly streak grace so workout/day turbulence
+ * never extinguishes the couple's streak.
+ */
+export function isFridayDate(localDate: string): boolean {
+  return getIsoDateDayOfWeek(localDate) === 5;
+}
+
+/**
+ * Returns `true` only when there is an uncovered missed day before `localDate`
+ * that is NOT forgiven by Friday grace (`yesterday` being Friday when `lastDate`
+ * is Thursday).
+ */
+export function isStreakBrokenAcrossDates(
+  lastDate: string | null,
+  localDate: string
+): boolean {
+  if (lastDate === null) return false;
+  const yesterday = shiftLocalDate(localDate, -1);
+  if (lastDate >= yesterday) return false;
+  if (isFridayDate(yesterday) && lastDate === shiftLocalDate(localDate, -2)) {
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -243,7 +279,12 @@ export function computeDayCompletion(input: DayCompletionInput): boolean {
     return false;
   }
 
-  if (input.hasScheduledWorkoutToday && input.finishedWorkoutsToday < 1) {
+  const isFridayGrace = input.dayOfWeek === 5;
+  if (
+    input.hasScheduledWorkoutToday &&
+    !isFridayGrace &&
+    input.finishedWorkoutsToday < 1
+  ) {
     return false;
   }
 
@@ -269,7 +310,14 @@ export function applyConcurrentSafeCheckIn(
   }
 
   const yesterday = shiftLocalDate(localDate, -1);
-  const isConsecutive = lastCompleted === yesterday && state.currentStreak > 0;
+  const thursdayBeforeFriday = isFridayDate(yesterday)
+    ? shiftLocalDate(localDate, -2)
+    : null;
+  const isConsecutive =
+    state.currentStreak > 0 &&
+    (lastCompleted === yesterday ||
+      (thursdayBeforeFriday !== null &&
+        lastCompleted === thursdayBeforeFriday));
   const nextStreak = isConsecutive ? state.currentStreak + 1 : 1;
   const longestStreak = Math.max(state.longestStreak, nextStreak);
   const earnedFreeze = nextStreak > 0 && nextStreak % 7 === 0 ? 1 : 0;
@@ -284,17 +332,27 @@ export function applyConcurrentSafeCheckIn(
 }
 
 /**
- * Pure midnight rollover state transition (Spec Section 5):
+ * Pure midnight rollover state transition (Spec Section 5 + Friday grace):
+ * preserves streak without spending freeze tokens when `yesterdayDate` is Friday,
  * consumes 1 freeze token if `missedYesterday && currentStreak > 0 && freezeTokens > 0`,
  * otherwise resets `currentStreak = 0` and flags `resetCouple = true`.
  */
 export function computeMidnightRolloverState(
   streakRow: RolloverInput,
-  missedYesterday = true
+  missedYesterday = true,
+  yesterdayDate?: string
 ): RolloverState {
   if (!missedYesterday || streakRow.currentStreak <= 0) {
     return {
       currentStreak: Math.max(0, streakRow.currentStreak),
+      freezeTokens: Math.max(0, streakRow.freezeTokens),
+      resetCouple: false,
+    };
+  }
+
+  if (yesterdayDate && isFridayDate(yesterdayDate)) {
+    return {
+      currentStreak: streakRow.currentStreak,
       freezeTokens: Math.max(0, streakRow.freezeTokens),
       resetCouple: false,
     };
@@ -486,8 +544,9 @@ export async function evaluateUserDayCompletion(
     finishedWorkoutsToday,
   });
 
+  const isFridayGrace = dateInfo.dayOfWeek === 5;
   const workoutCompleted =
-    !hasScheduledWorkoutToday || finishedWorkoutsToday >= 1;
+    isFridayGrace || !hasScheduledWorkoutToday || finishedWorkoutsToday >= 1;
 
   const completed = computeDayCompletion({
     loggedSlots,
@@ -497,6 +556,7 @@ export async function evaluateUserDayCompletion(
     weeklyFreeMealsLimit,
     hasScheduledWorkoutToday,
     finishedWorkoutsToday,
+    dayOfWeek: dateInfo.dayOfWeek,
   });
 
   return {
@@ -643,11 +703,9 @@ export async function applyAtomicStreakCheckIn(
         ? coupleRow.partner_b_id
         : coupleRow.partner_a_id;
     const lastBoth = normalizeDateString(coupleRow.last_both_completed_date);
-    const callerYesterday = shiftLocalDate(params.localDate, -1);
     const callerBroken =
-      currentLastCompleted !== null &&
-      currentLastCompleted < callerYesterday &&
-      existing.current_streak > 0;
+      existing.current_streak > 0 &&
+      isStreakBrokenAcrossDates(currentLastCompleted, params.localDate);
 
     if (partnerId) {
       const partnerRes = await client.query<{
@@ -676,7 +734,7 @@ export async function applyAtomicStreakCheckIn(
         params.referenceDate
       );
       // If caller passed a synthetic localDate far from wall-clock today without referenceDate,
-      // align partnerYesterday to params.localDate so cross-timezone math stays deterministic.
+      // align partner clock to params.localDate so cross-timezone math stays deterministic.
       const diffMs = Math.abs(
         Date.parse(`${params.localDate}T00:00:00Z`) -
           Date.parse(`${partnerInfo.localDate}T00:00:00Z`)
@@ -686,21 +744,17 @@ export async function applyAtomicStreakCheckIn(
       partnerLocalDate = usePartnerClock
         ? partnerInfo.localDate
         : params.localDate;
-      const partnerYesterday = usePartnerClock
-        ? partnerInfo.yesterdayDate
-        : callerYesterday;
 
       const partnerBroken =
-        partnerLast !== null &&
-        partnerLast < partnerYesterday &&
-        partnerCurrentStreak > 0;
+        partnerCurrentStreak > 0 &&
+        isStreakBrokenAcrossDates(partnerLast, partnerLocalDate);
       const bothUncoveredYesterday =
         lastBoth !== null &&
-        lastBoth < callerYesterday &&
+        isStreakBrokenAcrossDates(lastBoth, params.localDate) &&
         (currentLastCompleted === null ||
-          currentLastCompleted < callerYesterday ||
+          isStreakBrokenAcrossDates(currentLastCompleted, params.localDate) ||
           partnerLast === null ||
-          partnerLast < partnerYesterday);
+          isStreakBrokenAcrossDates(partnerLast, partnerLocalDate));
 
       const coupleShouldReset =
         coupleRow.couple_streak > 0 &&
@@ -851,11 +905,13 @@ export async function processMidnightRollover(
           currentStreak: row.current_streak,
           freezeTokens: row.freeze_tokens,
         },
-        true
+        true,
+        dateInfo.yesterdayDate
       );
 
       if (!next.resetCouple) {
-        // Mark yesterday covered by the freeze token so repeated runs on the same day are idempotent.
+        const freezeConsumed = next.freezeTokens < row.freeze_tokens;
+        // Mark yesterday covered (freeze token or Friday grace) so repeated runs on the same day are idempotent.
         await tx.query(
           `
           UPDATE user_streaks
@@ -868,7 +924,7 @@ export async function processMidnightRollover(
           `,
           [user.id, next.currentStreak, next.freezeTokens, dateInfo.yesterdayDate]
         );
-        return { freezeUsed: true, streakReset: false };
+        return { freezeUsed: freezeConsumed, streakReset: false };
       }
 
       await tx.query(

@@ -150,7 +150,9 @@ describe("Apple HIG Physics & Design Hygiene", () => {
 
     expect(tandemPageSource).toContain("250");
     expect(appLayoutSource).toContain("pb-28");
+    expect(appLayoutSource).toContain("app-shell-root");
     expect(appLayoutSource).toContain("LiquidGlassTabBar");
+    expect(appLayoutSource).toContain("flex-1");
   });
 
   it("imports adaptive Light/Dark tokens with reduced-motion, reduced-transparency, and high-contrast support", () => {
@@ -160,6 +162,7 @@ describe("Apple HIG Physics & Design Hygiene", () => {
     const tokensCss = fs.readFileSync(tokensPath, "utf8");
 
     expect(globalsCss).toContain("../styles/tokens.css");
+    expect(globalsCss).toContain("min-height: 100lvh");
     expect(tokensCss).toContain("prefers-color-scheme: dark");
     expect(tokensCss).toContain("prefers-color-scheme: light");
     expect(tokensCss).toContain("prefers-reduced-motion: reduce");

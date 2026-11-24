@@ -1,6 +1,10 @@
 @import "tailwindcss";
 @import "../styles/tokens.css";
 
+html {
+  height: 100%;
+}
+
 html,
 body {
   background-color: var(--bg-canvas);
@@ -12,6 +16,17 @@ body {
   touch-action: pan-x pan-y;
   -webkit-text-size-adjust: 100%;
   overscroll-behavior-y: none;
+}
+
+body {
+  min-height: 100%;
+}
+
+/* Keep standalone PWA shell anchored to full cover height even on short skeletons */
+@media (display-mode: standalone) {
+  .app-shell-root {
+    min-height: 100lvh;
+  }
 }
 
 @media (pointer: coarse) {

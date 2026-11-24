@@ -29,6 +29,7 @@ import type { UserAvatarRingProp } from "@/lib/theme/appearance";
 import type { StreakWeekDay } from "@/lib/types/app";
 
 export interface StreakTodaySummary {
+  dayOfWeek?: number;
   loggedSlotsCount: number;
   totalSlots: number;
   requiredSlots?: number;
@@ -175,6 +176,8 @@ export function StreakDuelWidget({
   const requiredSlots = todaySummary?.requiredSlots ?? 0;
   const hasScheduledWorkoutToday =
     todaySummary?.hasScheduledWorkoutToday ?? false;
+  const isFridayGrace = todaySummary?.dayOfWeek === 5;
+  const workoutRequiredToday = hasScheduledWorkoutToday && !isFridayGrace;
   const waterMl = todaySummary?.waterMl ?? 0;
   const workoutDone = todaySummary?.workoutDone ?? false;
   const workoutsCountToday = todaySummary?.workoutsCountToday ?? 0;
@@ -299,7 +302,7 @@ export function StreakDuelWidget({
     100,
     Math.max(
       0,
-      hasScheduledWorkoutToday
+      workoutRequiredToday
         ? Math.round((mealRatio * 0.7 + (workoutDone ? 1 : 0) * 0.3) * 100)
         : Math.round(mealRatio * 100)
     )
@@ -1152,9 +1155,11 @@ export function StreakDuelWidget({
                           Missão Diária
                         </h3>
                         <p className="mt-0.5 text-[12px] text-[var(--text-secondary)]">
-                          {hasScheduledWorkoutToday
-                            ? "Feche 80% das refeições e o treino do dia"
-                            : "Dia de descanso · feche 80% das refeições"}
+                          {hasScheduledWorkoutToday && isFridayGrace
+                            ? "Sexta flexível · feche 80% das refeições (treino opcional p/ foguinho)"
+                            : hasScheduledWorkoutToday
+                              ? "Feche 80% das refeições e o treino do dia"
+                              : "Dia de descanso · feche 80% das refeições"}
                         </p>
                         {(workoutsCountToday > 0 ||
                           (partner && partnerWorkoutsToday > 0)) && (

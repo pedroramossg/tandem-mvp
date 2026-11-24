@@ -510,8 +510,9 @@ export async function GET(req: NextRequest) {
       finishedWorkoutsToday: finishedSessionsToday.length,
     });
 
+    const isFridayGrace = dateInfo.dayOfWeek === 5;
     const workoutCompleted =
-      !hasScheduledWorkoutToday || finishedSessionsToday.length >= 1;
+      isFridayGrace || !hasScheduledWorkoutToday || finishedSessionsToday.length >= 1;
 
     const dayCompleted = computeDayCompletion({
       loggedSlots: distinctLoggedSlotIds.size,
@@ -521,6 +522,7 @@ export async function GET(req: NextRequest) {
       weeklyFreeMealsLimit,
       hasScheduledWorkoutToday,
       finishedWorkoutsToday: finishedSessionsToday.length,
+      dayOfWeek: dateInfo.dayOfWeek,
     });
 
     const myStreakRow = streakRes.rows[0];
