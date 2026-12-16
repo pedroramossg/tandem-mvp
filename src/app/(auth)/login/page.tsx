@@ -28,20 +28,17 @@ function mapAuthError(rawError: string | undefined, mode: AuthMode): string {
   if (lower.includes("invalid email or password")) {
     return "E-mail ou senha incorretos.";
   }
-  if (lower.includes("invalid invite secret")) {
-    return "Código de convite ou chave do casal inválida. Confira o código com seu par.";
+  if (lower.includes("invalid invite")) {
+    return "Código do casal inválido. Confira o código com seu par ou deixe em branco.";
   }
-  if (lower.includes("cap reached")) {
-    return "Este Tandem já atingiu o limite máximo de 2 contas.";
+  if (lower.includes("no longer available")) {
+    return "Este código de casal já foi utilizado.";
   }
   if (lower.includes("already exists")) {
     return "Já existe uma conta cadastrada com este e-mail.";
   }
   if (lower.includes("too many")) {
     return "Muitas tentativas seguidas. Aguarde alguns minutos e tente novamente.";
-  }
-  if (lower.includes("registration unavailable")) {
-    return "Cadastro indisponível no momento (segredo não configurado no servidor).";
   }
   if (lower.includes("invalid request payload")) {
     return "Dados inválidos. Confira o e-mail e se a senha tem ao menos 8 caracteres.";
@@ -130,12 +127,13 @@ export default function LoginPage() {
     showApolloThinking(
       mode === "login"
         ? "Validando sua sessão..."
-        : "Criando sua conta privada..."
+        : "Criando sua conta..."
     );
 
     try {
       const endpoint =
         mode === "login" ? "/api/auth/login" : "/api/auth/register";
+      const normalizedInvite = inviteSecret.trim();
       const payload =
         mode === "login"
           ? { email: email.trim(), password }
@@ -143,7 +141,7 @@ export default function LoginPage() {
               email: email.trim(),
               displayName: displayName.trim(),
               password,
-              inviteSecret: inviteSecret.trim(),
+              ...(normalizedInvite ? { inviteSecret: normalizedInvite } : {}),
               timezone,
             };
 
@@ -437,17 +435,16 @@ export default function LoginPage() {
                     />
                     <div className="flex-1">
                       <span className="block text-[11px] font-medium uppercase tracking-[0.04em] text-[var(--text-muted)]">
-                        Código de convite ou chave do casal
+                        Código do casal (opcional)
                       </span>
                       <input
                         type="text"
                         name="inviteSecret"
-                        required
                         maxLength={256}
                         autoComplete="off"
                         autoCapitalize="characters"
                         spellCheck={false}
-                        placeholder="Cole o código do seu par (ou chave secreta)"
+                        placeholder="Opcional — gere o seu no próximo passo"
                         value={inviteSecret}
                         onChange={(e) => setInviteSecret(e.target.value)}
                         className="w-full bg-transparent text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus-visible:outline-none"
@@ -512,7 +509,7 @@ export default function LoginPage() {
                     : "Criando conta..."
                   : mode === "login"
                     ? "Entrar"
-                    : "Criar conta privada"}
+                    : "Criar conta"}
               </span>
               {!submitting && <AppIcon name="chevronRight" size={18} />}
             </button>
@@ -520,7 +517,7 @@ export default function LoginPage() {
         </div>
 
         <p className="mt-6 text-center text-xs text-[var(--text-muted)]">
-          Sessão protegida com cookies criptografados. Apenas 2 contas permitidas.
+          Sessão protegida com cookies criptografados. Crie sua conta e envie o código ao seu par depois.
         </p>
       </motion.div>
     </PwaInstallGate>

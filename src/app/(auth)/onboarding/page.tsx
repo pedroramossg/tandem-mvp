@@ -49,6 +49,7 @@ interface MeProfileResponse {
   couple?: {
     id: string;
     paired: boolean;
+    pendingInviteCode?: string | null;
     partner?: {
       id: string;
       displayName: string | null;
@@ -184,6 +185,7 @@ export default function OnboardingPage() {
   const [pairMode, setPairMode] = useState<"create" | "join">("create");
   const [pairingBusy, setPairingBusy] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
 
   // Step 2: Opal cascade & Cal AI pills
   const [goal, setGoal] = useState<GoalId | null>(null);
@@ -292,6 +294,8 @@ export default function OnboardingPage() {
           } catch {
             // Ignore storage errors
           }
+        } else if (data.couple?.pendingInviteCode) {
+          setGeneratedCode(data.couple.pendingInviteCode);
         } else if (!data.coupleId) {
           try {
             const pending = window.localStorage
@@ -520,6 +524,22 @@ export default function OnboardingPage() {
     } catch {
       triggerHaptic("light");
       setFeedbackInfo(`Código: ${generatedCode}`);
+      showApolloError("Não foi possível copiar automaticamente.");
+    }
+  };
+
+  const handleCopyInviteLink = async () => {
+    if (!generatedCode || typeof window === "undefined") return;
+    const inviteUrl = `${window.location.origin}/login?code=${encodeURIComponent(generatedCode)}`;
+    try {
+      await navigator.clipboard.writeText(inviteUrl);
+      setCopiedLink(true);
+      triggerHaptic("confirm");
+      showApolloSuccess("Link de convite copiado!", "laugh_wave");
+      setTimeout(() => setCopiedLink(false), 2400);
+    } catch {
+      triggerHaptic("light");
+      setFeedbackInfo(`Link: ${inviteUrl}`);
       showApolloError("Não foi possível copiar automaticamente.");
     }
   };
@@ -1068,6 +1088,21 @@ export default function OnboardingPage() {
                               />
                               <span>
                                 {copiedCode ? "Código copiado!" : "Copiar código"}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleCopyInviteLink}
+                              className="pressable-touch flex min-h-[46px] w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-[var(--accent-solid-bg)] px-4 text-[14px] font-semibold text-[var(--accent-solid-fg)]"
+                            >
+                              <IconSwap
+                                name={copiedLink ? "check" : "send"}
+                                size={17}
+                              />
+                              <span>
+                                {copiedLink
+                                  ? "Link de convite copiado!"
+                                  : "Copiar link para enviar ao par"}
                               </span>
                             </button>
                           </div>

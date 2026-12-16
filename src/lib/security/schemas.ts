@@ -2,8 +2,6 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { NO_STORE_HEADERS } from "./session";
 
-export const MAX_USERS = 2;
-
 function isValidTimeZone(tz: string): boolean {
   try {
     Intl.DateTimeFormat(undefined, { timeZone: tz });
@@ -18,7 +16,12 @@ export const registerSchema = z
     email: z.string().trim().toLowerCase().email().max(254),
     displayName: z.string().trim().min(1).max(60),
     password: z.string().min(8).max(128),
-    inviteSecret: z.string().trim().min(1).max(256),
+    inviteSecret: z
+      .string()
+      .trim()
+      .max(256)
+      .optional()
+      .transform((value) => (value && value.length > 0 ? value : undefined)),
     timezone: z
       .string()
       .trim()

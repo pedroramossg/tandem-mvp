@@ -179,17 +179,6 @@ export async function POST(req: NextRequest) {
         const inviteCode = generateInviteCode();
         const inviteCodeHash = sha256Hex(inviteCode);
 
-        const anyCoupleRes = await tx.query<{ id: string }>(
-          `SELECT id FROM couples FOR UPDATE`
-        );
-        if (anyCoupleRes.rows.length > 0) {
-          return {
-            ok: false,
-            status: 409,
-            error: "A couple already exists — join using the invite code",
-          };
-        }
-
         const inserted = await tx.query<{ id: string }>(
           `
           INSERT INTO couples (invite_code_hash, partner_a_id, invite_code_preview)

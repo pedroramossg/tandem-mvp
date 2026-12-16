@@ -9,11 +9,7 @@ import {
 import { csrfForbiddenResponse, verifyCsrf } from "@/lib/security/csrf";
 import { redactSensitive, writeAuditLog } from "@/lib/security/logger";
 import { hashPassword } from "@/lib/security/password";
-import {
-  MAX_USERS,
-  parseJsonBody,
-  registerSchema,
-} from "@/lib/security/schemas";
+import { parseJsonBody, registerSchema } from "@/lib/security/schemas";
 import {
   REFRESH_TOKEN_TTL_SECONDS,
   generateRefreshToken,
@@ -25,8 +21,6 @@ import {
   timingSafeEqualSecret,
 } from "@/lib/security/session";
 import { getLocalDateInfo } from "@/lib/streak/engine";
-
-const REGISTER_LOCK_KEY = 746164656;
 
 interface UnpairedCoupleRow {
   id: string;
@@ -88,48 +82,40 @@ export async function POST(req: NextRequest) {
     return parsed.response;
   }
 
-  const expectedInviteSecret = process.env.TANDEM_INVITE_SECRET?.trim() ?? "";
-  if (!expectedInviteSecret) {
-    console.error(
-      JSON.stringify({
-        type: "auth_config_error",
-        message: "TANDEM_INVITE_SECRET is not configured",
-      })
-    );
-    return jsonNoStore({ error: "Registration unavailable" }, 503);
-  }
-
-  const secretMatches = timingSafeEqualSecret(
-    parsed.data.inviteSecret,
-    expectedInviteSecret
-  );
   let matchedInviteCoupleId: string | null = null;
 
-  if (!secretMatches) {
-    const candidateCode = parsed.data.inviteSecret
-      .trim()
-      .replace(/\s+/g, "")
-      .toUpperCase();
-    if (candidateCode.length >= 6 && /^[A-Z0-9-]+$/.test(candidateCode)) {
-      const candidateHash = sha256Hex(candidateCode);
-      const unpairedCouples = await query<UnpairedCoupleRow>(
-        `SELECT id, invite_code_hash, partner_a_id, partner_b_id FROM couples WHERE partner_b_id IS NULL`
-      );
-      for (const c of unpairedCouples.rows) {
-        if (timingSafeEqualHex(candidateHash, c.invite_code_hash)) {
-          matchedInviteCoupleId = c.id;
+  if (parsed.data.inviteSecret) {
+    const expectedInviteSecret = process.env.TANDEM_INVITE_SECRET?.trim() ?? "";
+    const secretMatches =
+      expectedInviteSecret.length > 0 &&
+      timingSafeEqualSecret(parsed.data.inviteSecret, expectedInviteSecret);
+
+    if (!secretMatches) {
+      const candidateCode = parsed.data.inviteSecret
+        .trim()
+        .replace(/\s+/g, "")
+        .toUpperCase();
+      if (candidateCode.length >= 6 && /^[A-Z0-9-]+$/.test(candidateCode)) {
+        const candidateHash = sha256Hex(candidateCode);
+        const unpairedCouples = await query<UnpairedCoupleRow>(
+          `SELECT id, invite_code_hash, partner_a_id, partner_b_id FROM couples WHERE partner_b_id IS NULL`
+        );
+        for (const c of unpairedCouples.rows) {
+          if (timingSafeEqualHex(candidateHash, c.invite_code_hash)) {
+            matchedInviteCoupleId = c.id;
+          }
         }
       }
-    }
 
-    if (!matchedInviteCoupleId) {
-      await writeAuditLog({
-        action: "auth.register.invalid_invite",
-        target: "auth/register",
-        ipHash: signals.ipHash,
-        metadata: { email: parsed.data.email },
-      });
-      return jsonNoStore({ error: "Invalid invite secret" }, 403);
+      if (!matchedInviteCoupleId) {
+        await writeAuditLog({
+          action: "auth.register.invalid_invite",
+          target: "auth/register",
+          ipHash: signals.ipHash,
+          metadata: { email: parsed.data.email },
+        });
+        return jsonNoStore({ error: "Invalid invite code" }, 403);
+      }
     }
   }
 
@@ -141,29 +127,6 @@ export async function POST(req: NextRequest) {
 
   try {
     const outcome = await withTransaction<RegisterTxOutcome>(async (tx) => {
-      // Serialize concurrent signups even when users table has 0 or 1 rows.
-      await tx.query(`SELECT pg_advisory_xact_lock(${REGISTER_LOCK_KEY})`);
-      const lockedUsers = await tx.query<{ id: string }>(
-        `SELECT id FROM users FOR UPDATE`
-      );
-
-      if (lockedUsers.rows.length >= MAX_USERS) {
-        await writeAuditLog(
-          {
-            action: "auth.register.cap_reached",
-            target: "users",
-            ipHash: signals.ipHash,
-            metadata: { email: parsed.data.email },
-          },
-          tx
-        );
-        return {
-          ok: false,
-          status: 403,
-          error: "Couple registration cap reached",
-        };
-      }
-
       const existing = await tx.query<{ id: string }>(
         `SELECT id FROM users WHERE email = $1 LIMIT 1`,
         [parsed.data.email]
