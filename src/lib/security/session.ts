@@ -3,6 +3,7 @@ import type { NextResponse } from "next/server";
 
 export const ACCESS_COOKIE_NAME = "tandem_access";
 export const REFRESH_COOKIE_NAME = "tandem_refresh";
+export const NATIVE_CLIENT_HEADER = "x-tandem-client";
 export const ACCESS_TOKEN_TTL_SECONDS = 30 * 24 * 60 * 60;
 export const REFRESH_TOKEN_TTL_SECONDS = 400 * 24 * 60 * 60;
 
@@ -384,6 +385,9 @@ function extractClientIp(req: Request): string {
  * on the same OS major version produce a consistent signal without breaking desktop/test UAs.
  */
 function normalizeUserAgentForSignal(rawUa: string): string {
+  if (/^Tandem-iOS\//i.test(rawUa)) {
+    return "tandem-ios";
+  }
   if (/iPhone|iPad|iPod/i.test(rawUa) && /AppleWebKit/i.test(rawUa)) {
     const major = rawUa.match(/CPU (?:iPhone )?OS ([\d_]+)/i)?.[1]?.split("_")[0] ?? "0";
     return "ios-webkit:" + major;
@@ -393,6 +397,39 @@ function normalizeUserAgentForSignal(rawUa: string): string {
     return "android-webkit:" + major;
   }
   return rawUa;
+}
+
+/**
+ * Returns `true` when the request explicitly identifies as the native iOS client.
+ */
+export function isNativeClientRequest(req: Request): boolean {
+  return req.headers.get(NATIVE_CLIENT_HEADER)?.trim().toLowerCase() === "ios";
+}
+
+/**
+ * Extracts a bounded Bearer access token from the `Authorization` header, or returns `null`.
+ */
+export function extractBearerToken(req: Request): string | null {
+  const authHeader = req.headers.get("authorization");
+  if (!authHeader) {
+    return null;
+  }
+  const match = authHeader.trim().match(/^Bearer\s+(.+)$/i);
+  if (!match) {
+    return null;
+  }
+  const token = match[1].trim();
+  if (!token || token.length > 2048) {
+    return null;
+  }
+  return token;
+}
+
+/**
+ * Returns `true` unless `PUBLIC_REGISTRATION_ENABLED=false`, allowing open multi-couple signups.
+ */
+export function isPublicRegistrationEnabled(): boolean {
+  return process.env.PUBLIC_REGISTRATION_ENABLED?.trim().toLowerCase() !== "false";
 }
 
 /**

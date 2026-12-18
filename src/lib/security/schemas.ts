@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { NO_STORE_HEADERS } from "./session";
 
+export const MAX_USERS = 2;
+
 function isValidTimeZone(tz: string): boolean {
   try {
     Intl.DateTimeFormat(undefined, { timeZone: tz });
@@ -39,6 +41,18 @@ export const loginSchema = z
   })
   .strict();
 
+export const refreshTokenSchema = z
+  .object({
+    refreshToken: z.string().trim().min(16).max(256),
+  })
+  .strict();
+
+export const deleteAccountSchema = z
+  .object({
+    password: z.string().min(1).max(128),
+  })
+  .strict();
+
 export const pairCoupleSchema = z.union([
   z
     .object({
@@ -60,6 +74,8 @@ export const pairCoupleSchema = z.union([
 
 export type RegisterInput = z.infer<typeof registerSchema>;
 export type LoginInput = z.infer<typeof loginSchema>;
+export type RefreshTokenInput = z.infer<typeof refreshTokenSchema>;
+export type DeleteAccountInput = z.infer<typeof deleteAccountSchema>;
 export type PairCoupleInput = z.infer<typeof pairCoupleSchema>;
 
 /**

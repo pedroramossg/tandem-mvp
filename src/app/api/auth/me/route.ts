@@ -1,19 +1,21 @@
 import type { NextRequest } from "next/server";
 import { z } from "zod";
 import { checkRateLimit } from "@/lib/cache/redis";
-import { query } from "@/lib/db/pool";
+import { query, withTransaction } from "@/lib/db/pool";
 import {
   applyRefreshedCookies,
   authenticateRequest,
+  detachUserFromCouple,
   jsonNoStore,
   sanitizeUser,
   type PublicUserRow,
 } from "@/lib/security/auth-guard";
 import { csrfForbiddenResponse, verifyCsrf } from "@/lib/security/csrf";
-import { redactSensitive } from "@/lib/security/logger";
-import { parseJsonBody } from "@/lib/security/schemas";
+import { redactSensitive, writeAuditLog } from "@/lib/security/logger";
+import { verifyPassword } from "@/lib/security/password";
+import { deleteAccountSchema, parseJsonBody } from "@/lib/security/schemas";
 import { isOwnedAvatarUrl, parseAvatarUploadId } from "@/lib/security/magic-bytes";
-import { clearAuthCookies } from "@/lib/security/session";
+import { clearAuthCookies, getRequestSignals } from "@/lib/security/session";
 import { safeInvalidateFeedCache } from "@/lib/social/feed-helpers";
 import {
   APP_ACCENT_IDS,
@@ -423,6 +425,172 @@ export async function PATCH(req: NextRequest) {
     );
     return applyRefreshedCookies(
       jsonNoStore({ error: "Failed to update profile" }, 500),
+      auth
+    );
+  }
+}
+
+type DeleteMeTxOutcome =
+  | {
+      ok: true;
+      userTimezone: string;
+      coupleId: string | null;
+      remainingPartnerId: string | null;
+      remainingPartnerTimezone: string | null;
+    }
+  | {
+      ok: false;
+      status: 403 | 404;
+      error: string;
+    };
+
+export async function DELETE(req: NextRequest) {
+  if (!verifyCsrf(req)) {
+    return csrfForbiddenResponse();
+  }
+
+  const authResult = await authenticateRequest(req);
+  if (!authResult.ok) {
+    return authResult.response;
+  }
+
+  const auth = authResult.auth;
+  const signals = getRequestSignals(req);
+
+  let rl: Awaited<ReturnType<typeof checkRateLimit>>;
+  try {
+    rl = await checkRateLimit(`rl:auth:me:delete:${auth.userId}`, 5, 900);
+  } catch (err) {
+    console.error(
+      JSON.stringify(
+        redactSensitive({
+          type: "auth_me_delete_ratelimit_error",
+          error: err,
+        })
+      )
+    );
+    return applyRefreshedCookies(
+      jsonNoStore({ error: "Service temporarily unavailable" }, 503),
+      auth
+    );
+  }
+
+  if (!rl.allowed) {
+    return applyRefreshedCookies(
+      jsonNoStore(
+        { error: "Too many account deletion attempts" },
+        429,
+        { "Retry-After": String(Math.max(1, rl.resetInSeconds)) }
+      ),
+      auth
+    );
+  }
+
+  const parsed = await parseJsonBody(req, deleteAccountSchema, 4096);
+  if (!parsed.ok) {
+    return applyRefreshedCookies(parsed.response, auth);
+  }
+
+  try {
+    const outcome = await withTransaction<DeleteMeTxOutcome>(async (tx) => {
+      const userRes = await tx.query<{
+        id: string;
+        password_hash: string;
+        timezone: string;
+      }>(
+        `
+        SELECT id, password_hash, timezone
+        FROM users
+        WHERE id = $1
+        FOR UPDATE
+        `,
+        [auth.userId]
+      );
+
+      const user = userRes.rows[0];
+      if (!user) {
+        return { ok: false, status: 404, error: "Account not found" };
+      }
+
+      const passwordValid = await verifyPassword(
+        user.password_hash,
+        parsed.data.password
+      );
+      if (!passwordValid) {
+        await writeAuditLog(
+          {
+            actorUserId: user.id,
+            action: "auth.account.delete_failed",
+            target: `user:${user.id}`,
+            ipHash: signals.ipHash,
+          },
+          tx
+        );
+        return { ok: false, status: 403, error: "Invalid password" };
+      }
+
+      const detached = await detachUserFromCouple(tx, user.id);
+
+      await writeAuditLog(
+        {
+          actorUserId: user.id,
+          action: "auth.account.deleted",
+          target: `user:${user.id}`,
+          ipHash: signals.ipHash,
+          metadata: { coupleId: detached.coupleId },
+        },
+        tx
+      );
+
+      await tx.query(`DELETE FROM users WHERE id = $1`, [user.id]);
+
+      return {
+        ok: true,
+        userTimezone: user.timezone,
+        coupleId: detached.coupleId,
+        remainingPartnerId: detached.remainingPartnerId,
+        remainingPartnerTimezone: detached.remainingPartnerTimezone,
+      };
+    });
+
+    if (!outcome.ok) {
+      return applyRefreshedCookies(
+        jsonNoStore({ error: outcome.error }, outcome.status),
+        auth
+      );
+    }
+
+    await safeInvalidateTodayCache(
+      auth.userId,
+      getLocalDateInfo(outcome.userTimezone).localDate
+    );
+    const affectedCoupleId = outcome.coupleId ?? auth.coupleId;
+    if (affectedCoupleId) {
+      await safeInvalidateFeedCache(affectedCoupleId);
+    }
+    if (outcome.remainingPartnerId) {
+      await safeInvalidateTodayCache(
+        outcome.remainingPartnerId,
+        getLocalDateInfo(outcome.remainingPartnerTimezone).localDate
+      );
+    }
+
+    const res = jsonNoStore({ deleted: true }, 200);
+    if (auth.authMethod !== "bearer") {
+      clearAuthCookies(res);
+    }
+    return res;
+  } catch (err) {
+    console.error(
+      JSON.stringify(
+        redactSensitive({
+          type: "auth_me_delete_error",
+          error: err,
+        })
+      )
+    );
+    return applyRefreshedCookies(
+      jsonNoStore({ error: "Failed to delete account" }, 500),
       auth
     );
   }

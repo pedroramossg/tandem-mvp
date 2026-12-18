@@ -14,9 +14,11 @@ import {
 } from "@/lib/security/password";
 import { loginSchema, parseJsonBody } from "@/lib/security/schemas";
 import {
+  ACCESS_TOKEN_TTL_SECONDS,
   REFRESH_TOKEN_TTL_SECONDS,
   generateRefreshToken,
   getRequestSignals,
+  isNativeClientRequest,
   setAuthCookies,
   sha256Hex,
   signAccessToken,
@@ -95,6 +97,8 @@ export async function POST(req: NextRequest) {
         u.display_name,
         u.password_hash,
         u.avatar_url,
+        u.accent_color,
+        u.avatar_ring_color,
         u.timezone,
         u.daily_water_goal_ml,
         u.daily_kcal_target,
@@ -182,10 +186,26 @@ export async function POST(req: NextRequest) {
       coupleId,
       sessionId,
     });
+    const sanitizedUser = sanitizeUser(user);
+
+    if (isNativeClientRequest(req)) {
+      return jsonNoStore(
+        {
+          user: sanitizedUser,
+          coupleId,
+          tokens: {
+            accessToken,
+            refreshToken,
+            expiresIn: ACCESS_TOKEN_TTL_SECONDS,
+          },
+        },
+        200
+      );
+    }
 
     const res = jsonNoStore(
       {
-        user: sanitizeUser(user),
+        user: sanitizedUser,
         coupleId,
       },
       200

@@ -1,7 +1,21 @@
 import { NextResponse } from "next/server";
-import { NO_STORE_HEADERS } from "./session";
+import {
+  ACCESS_COOKIE_NAME,
+  NO_STORE_HEADERS,
+  REFRESH_COOKIE_NAME,
+  extractBearerToken,
+  getCookieFromRequest,
+  isNativeClientRequest,
+} from "./session";
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+
+function hasAuthCookie(req: Request): boolean {
+  return Boolean(
+    getCookieFromRequest(req, ACCESS_COOKIE_NAME) ||
+      getCookieFromRequest(req, REFRESH_COOKIE_NAME)
+  );
+}
 
 function parseHttpOrigin(raw: string | null | undefined): string | null {
   if (!raw) return null;
@@ -100,17 +114,29 @@ export function verifyCsrf(req: Request): boolean {
     return false;
   }
 
+  const originHeader = req.headers.get("origin");
+  const refererHeader = req.headers.get("referer");
+
+  // Native iOS requests carry no ambient auth cookies and no browser Origin/Referer/Sec-Fetch-Site.
+  if (
+    !hasAuthCookie(req) &&
+    !fetchSite &&
+    originHeader === null &&
+    refererHeader === null &&
+    (extractBearerToken(req) !== null || isNativeClientRequest(req))
+  ) {
+    return true;
+  }
+
   const expectedOrigin = getExpectedOrigin(req);
   if (!expectedOrigin) {
     return false;
   }
 
-  const originHeader = req.headers.get("origin");
   if (originHeader !== null) {
     return verifyCsrfOrigin(originHeader, expectedOrigin);
   }
 
-  const refererHeader = req.headers.get("referer");
   if (refererHeader !== null) {
     return verifyCsrfOrigin(refererHeader, expectedOrigin);
   }

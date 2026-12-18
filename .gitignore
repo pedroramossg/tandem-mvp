@@ -15,3 +15,21 @@ coverage/
 playwright-report/
 test-results/
 
+# Local references & showreel
+_references/
+showreel/
+
+# TypeScript build cache
+tsconfig.tsbuildinfo
+
+# iOS / Xcode / SwiftPM build artifacts
+ios/.build/
+ios/Packages/**/.build/
+ios/Tandem.xcodeproj/xcuserdata/
+ios/DerivedData/
+*.xcuserstate
+
+# Marketing ML models (local ONNX binaries)
+marketing/ferramentas/modelos/
+
+.vercel

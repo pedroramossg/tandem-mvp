@@ -33,6 +33,19 @@ const importWorkoutDaySchema = z
   })
   .strict();
 
+const scheduleAssignmentSchema = z
+  .object({
+    dayId: z.string().uuid(),
+    dayOfWeek: z.number().int().min(0).max(6).nullable(),
+  })
+  .strict();
+
+const updateRoutineScheduleSchema = z
+  .object({
+    assignments: z.array(scheduleAssignmentSchema).min(1).max(14),
+  })
+  .strict();
+
 interface RoutineFlatRow {
   routine_id: string;
   routine_name: string;
@@ -53,6 +66,114 @@ interface RoutineFlatRow {
   notes: string | null;
 }
 
+async function loadActiveRoutinePayload(
+  userId: string,
+  coupleId: string | null
+) {
+  const [userRes, routineRes] = await Promise.all([
+    query<{ timezone: string | null }>(
+      `SELECT timezone FROM users WHERE id = $1 LIMIT 1`,
+      [userId]
+    ),
+    query<RoutineFlatRow>(
+      `
+      SELECT
+        wr.id AS routine_id,
+        wr.name AS routine_name,
+        wr.raw_text,
+        wd.id AS day_id,
+        wd.day_of_week,
+        wd.label AS day_label,
+        wd.focus_muscles,
+        wd.mirrors_day_id,
+        wd.sort_order AS day_sort_order,
+        we.id AS exercise_id,
+        we.name AS exercise_name,
+        we.muscle_group,
+        we.target_sets,
+        we.target_reps,
+        we.rest_seconds,
+        we.is_open_slot,
+        we.notes
+      FROM workout_routines wr
+      LEFT JOIN workout_days wd ON wd.routine_id = wr.id
+      LEFT JOIN workout_exercises we ON we.day_id = COALESCE(wd.mirrors_day_id, wd.id)
+      WHERE wr.user_id = $1 AND wr.is_active = true
+      ORDER BY wd.sort_order ASC, we.sort_order ASC
+      `,
+      [userId]
+    ),
+  ]);
+
+  const dateInfo = getLocalDateInfo(userRes.rows[0]?.timezone);
+  const firstRow = routineRes.rows[0];
+
+  const daysMap = new Map<
+    string,
+    {
+      id: string;
+      dayOfWeek: number | null;
+      label: string;
+      focusMuscles: string[];
+      mirrorsDayId: string | null;
+      sortOrder: number;
+      exercises: Array<{
+        id: string;
+        name: string;
+        muscleGroup: string | null;
+        targetSets: number;
+        targetReps: string;
+        restSeconds: number;
+        isOpenSlot: boolean;
+        notes: string | null;
+      }>;
+    }
+  >();
+
+  for (const row of routineRes.rows) {
+    if (!row.day_id) continue;
+    let day = daysMap.get(row.day_id);
+    if (!day) {
+      day = {
+        id: row.day_id,
+        dayOfWeek: row.day_of_week,
+        label: row.day_label ?? "Treino",
+        focusMuscles: Array.isArray(row.focus_muscles) ? row.focus_muscles : [],
+        mirrorsDayId: row.mirrors_day_id,
+        sortOrder: row.day_sort_order ?? 0,
+        exercises: [],
+      };
+      daysMap.set(row.day_id, day);
+    }
+    if (row.exercise_id) {
+      day.exercises.push({
+        id: row.exercise_id,
+        name: row.exercise_name ?? "",
+        muscleGroup: row.muscle_group,
+        targetSets: row.target_sets ?? 3,
+        targetReps: row.target_reps ?? "8-12",
+        restSeconds: row.rest_seconds ?? 90,
+        isOpenSlot: Boolean(row.is_open_slot),
+        notes: row.notes,
+      });
+    }
+  }
+
+  return {
+    localDate: dateInfo.localDate,
+    dayOfWeek: dateInfo.dayOfWeek,
+    paired: Boolean(coupleId),
+    routine: firstRow
+      ? {
+          id: firstRow.routine_id,
+          name: firstRow.routine_name,
+          rawText: firstRow.raw_text,
+          days: Array.from(daysMap.values()),
+        }
+      : null,
+  };
+}
+
 export async function GET(req: NextRequest) {
   const authResult = await authenticateRequest(req);
   if (!authResult.ok) {
@@ -62,114 +183,8 @@ export async function GET(req: NextRequest) {
   const auth = authResult.auth;
 
   try {
-    const [userRes, routineRes] = await Promise.all([
-      query<{ timezone: string | null }>(
-        `SELECT timezone FROM users WHERE id = $1 LIMIT 1`,
-        [auth.userId]
-      ),
-      query<RoutineFlatRow>(
-        `
-        SELECT
-          wr.id AS routine_id,
-          wr.name AS routine_name,
-          wr.raw_text,
-          wd.id AS day_id,
-          wd.day_of_week,
-          wd.label AS day_label,
-          wd.focus_muscles,
-          wd.mirrors_day_id,
-          wd.sort_order AS day_sort_order,
-          we.id AS exercise_id,
-          we.name AS exercise_name,
-          we.muscle_group,
-          we.target_sets,
-          we.target_reps,
-          we.rest_seconds,
-          we.is_open_slot,
-          we.notes
-        FROM workout_routines wr
-        LEFT JOIN workout_days wd ON wd.routine_id = wr.id
-        LEFT JOIN workout_exercises we ON we.day_id = COALESCE(wd.mirrors_day_id, wd.id)
-        WHERE wr.user_id = $1 AND wr.is_active = true
-        ORDER BY wd.sort_order ASC, we.sort_order ASC
-        `,
-        [auth.userId]
-      ),
-    ]);
-
-    const dateInfo = getLocalDateInfo(userRes.rows[0]?.timezone);
-    const firstRow = routineRes.rows[0];
-
-    const daysMap = new Map<
-      string,
-      {
-        id: string;
-        dayOfWeek: number | null;
-        label: string;
-        focusMuscles: string[];
-        mirrorsDayId: string | null;
-        sortOrder: number;
-        exercises: Array<{
-          id: string;
-          name: string;
-          muscleGroup: string | null;
-          targetSets: number;
-          targetReps: string;
-          restSeconds: number;
-          isOpenSlot: boolean;
-          notes: string | null;
-        }>;
-      }
-    >();
-
-    for (const row of routineRes.rows) {
-      if (!row.day_id) continue;
-      let day = daysMap.get(row.day_id);
-      if (!day) {
-        day = {
-          id: row.day_id,
-          dayOfWeek: row.day_of_week,
-          label: row.day_label ?? "Treino",
-          focusMuscles: Array.isArray(row.focus_muscles) ? row.focus_muscles : [],
-          mirrorsDayId: row.mirrors_day_id,
-          sortOrder: row.day_sort_order ?? 0,
-          exercises: [],
-        };
-        daysMap.set(row.day_id, day);
-      }
-      if (row.exercise_id) {
-        day.exercises.push({
-          id: row.exercise_id,
-          name: row.exercise_name ?? "",
-          muscleGroup: row.muscle_group,
-          targetSets: row.target_sets ?? 3,
-          targetReps: row.target_reps ?? "8-12",
-          restSeconds: row.rest_seconds ?? 90,
-          isOpenSlot: Boolean(row.is_open_slot),
-          notes: row.notes,
-        });
-      }
-    }
-
-    return applyRefreshedCookies(
-      jsonNoStore(
-        {
-          localDate: dateInfo.localDate,
-          dayOfWeek: dateInfo.dayOfWeek,
-          paired: Boolean(auth.coupleId),
-          routine: firstRow
-            ? {
-                id: firstRow.routine_id,
-                name: firstRow.routine_name,
-                rawText: firstRow.raw_text,
-                days: Array.from(daysMap.values()),
-              }
-            : null,
-        },
-        200
-      ),
-      auth
-    );
+    const payload = await loadActiveRoutinePayload(auth.userId, auth.coupleId);
+    return applyRefreshedCookies(jsonNoStore(payload, 200), auth);
   } catch (err) {
     console.error(
       JSON.stringify(
@@ -362,6 +377,84 @@ export async function POST(req: NextRequest) {
     );
     return applyRefreshedCookies(
       jsonNoStore({ error: "Failed to import workout into routine" }, 500),
+      auth
+    );
+  }
+}
+
+export async function PATCH(req: NextRequest) {
+  if (!verifyCsrf(req)) {
+    return csrfForbiddenResponse();
+  }
+
+  const authResult = await authenticateRequest(req);
+  if (!authResult.ok) {
+    return authResult.response;
+  }
+
+  const auth = authResult.auth;
+  const parsed = await parseJsonBody(req, updateRoutineScheduleSchema);
+  if (!parsed.ok) {
+    return applyRefreshedCookies(parsed.response, auth);
+  }
+
+  const { assignments } = parsed.data;
+
+  try {
+    const updated = await withTransaction(async (tx) => {
+      const ownedRes = await tx.query<{ id: string }>(
+        `
+        SELECT wd.id
+        FROM workout_days wd
+        JOIN workout_routines wr ON wr.id = wd.routine_id
+        WHERE wr.user_id = $1 AND wr.is_active = true
+        `,
+        [auth.userId]
+      );
+      const ownedDayIds = new Set(ownedRes.rows.map((r) => r.id));
+
+      for (const item of assignments) {
+        if (!ownedDayIds.has(item.dayId)) {
+          return { invalidDayId: item.dayId };
+        }
+      }
+
+      for (let i = 0; i < assignments.length; i++) {
+        const item = assignments[i];
+        await tx.query(
+          `
+          UPDATE workout_days
+          SET day_of_week = $1, sort_order = $2
+          WHERE id = $3
+          `,
+          [item.dayOfWeek, i, item.dayId]
+        );
+      }
+
+      return { invalidDayId: null };
+    });
+
+    if (updated.invalidDayId) {
+      return applyRefreshedCookies(
+        jsonNoStore({ error: "Workout day not found in active routine" }, 404),
+        auth
+      );
+    }
+
+    await safeInvalidateTodayCache(auth.userId);
+    const payload = await loadActiveRoutinePayload(auth.userId, auth.coupleId);
+    return applyRefreshedCookies(jsonNoStore(payload, 200), auth);
+  } catch (err) {
+    console.error(
+      JSON.stringify(
+        redactSensitive({
+          type: "workout_routine_patch_error",
+          error: err,
+        })
+      )
+    );
+    return applyRefreshedCookies(
+      jsonNoStore({ error: "Failed to update workout routine schedule" }, 500),
       auth
     );
   }

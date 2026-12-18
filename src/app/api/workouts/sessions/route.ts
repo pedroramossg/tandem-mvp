@@ -25,6 +25,12 @@ import {
   safeEnqueueFeedPostPush,
   safeInvalidateFeedCache,
 } from "@/lib/social/feed-helpers";
+import { enqueuePushNotification } from "@/lib/push/queue";
+import {
+  buildBjjWorkoutSnapshot,
+  loadUserBjjGraduation,
+  type BjjWorkoutProgressSnapshot,
+} from "@/lib/workouts/bjj-graduation";
 import {
   normalizeWorkoutModality,
   parseSessionDetails,
@@ -410,6 +416,7 @@ type PostSessionOutcome =
         completedAt: string | null;
       }>;
       localDate: string;
+      timezone: string;
       completion: EvaluatedDayCompletion;
       streak: AtomicStreakCheckInResult | null;
       partnerCacheTarget: {
@@ -938,6 +945,7 @@ export async function POST(req: NextRequest) {
             : null,
         })),
         localDate: todayInfo.localDate,
+        timezone: todayInfo.timezone,
         completion,
         streak,
         partnerCacheTarget:
@@ -977,6 +985,59 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    let bjjGraduation: BjjWorkoutProgressSnapshot | null = null;
+    if (outcome.session.modality === "jiujitsu") {
+      try {
+        const bjjPayload = await loadUserBjjGraduation(
+          { query },
+          auth.userId,
+          outcome.timezone
+        );
+        bjjGraduation = buildBjjWorkoutSnapshot(bjjPayload);
+
+        if (bjjPayload.configured && bjjPayload.profile.remindersEnabled) {
+          const p = bjjPayload.progress;
+          let milestoneCopy: { headline: string; body: string } | null = null;
+
+          if (p.isReadyForPromotion) {
+            milestoneCopy = {
+              headline: `Pronto para o ${p.nextMilestoneLabel}!`,
+              body: `Você atingiu ${p.classesInCurrentDegree}/${p.targetClassesInDegree} aulas e ${p.daysInCurrentDegree}/${p.minDaysInDegree} dias no grau.`,
+            };
+          } else if (
+            p.classesRemainingThisWeek === 0 &&
+            p.classesThisWeek === p.minClassesPerValidWeek
+          ) {
+            milestoneCopy = {
+              headline: "Semana válida no tatame fechada!",
+              body: `${p.validWeeksCount}/${p.targetValidWeeks} semanas válidas · ${p.classesInCurrentDegree}/${p.targetClassesInDegree} aulas rumo ao ${p.nextMilestoneLabel}.`,
+            };
+          } else if (
+            p.classesInCurrentDegree > 0 &&
+            (p.classesInCurrentDegree === Math.ceil(p.targetClassesInDegree * 0.5) ||
+              p.classesInCurrentDegree === Math.ceil(p.targetClassesInDegree * 0.8))
+          ) {
+            milestoneCopy = {
+              headline: `Evolução no tatame (${p.classesProgressPct}%)`,
+              body: `${p.classesInCurrentDegree}/${p.targetClassesInDegree} aulas concluídas · faltam ${p.classesRemaining} para o ${p.nextMilestoneLabel}.`,
+            };
+          }
+
+          if (milestoneCopy) {
+            await enqueuePushNotification({
+              type: "bjj_graduation_milestone",
+              userId: auth.userId,
+              localDate: outcome.localDate,
+              headline: milestoneCopy.headline,
+              body: milestoneCopy.body,
+            });
+          }
+        }
+      } catch {
+        bjjGraduation = null;
+      }
+    }
+
     return applyRefreshedCookies(
       jsonNoStore(
         {
@@ -984,6 +1045,7 @@ export async function POST(req: NextRequest) {
           sets: outcome.sets,
           completion: outcome.completion,
           streak: outcome.streak,
+          ...(bjjGraduation ? { bjjGraduation } : {}),
         },
         201
       ),

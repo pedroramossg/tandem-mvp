@@ -11,6 +11,7 @@ import {
   computeApolloState,
   computeDayCompletion,
   getLocalDateInfo,
+  isStreakGraceDayOfWeek,
   normalizeDateString,
   shiftLocalDate,
 } from "@/lib/streak/engine";
@@ -510,9 +511,9 @@ export async function GET(req: NextRequest) {
       finishedWorkoutsToday: finishedSessionsToday.length,
     });
 
-    const isFridayGrace = dateInfo.dayOfWeek === 5;
+    const isGraceWorkoutDay = isStreakGraceDayOfWeek(dateInfo.dayOfWeek);
     const workoutCompleted =
-      isFridayGrace || !hasScheduledWorkoutToday || finishedSessionsToday.length >= 1;
+      isGraceWorkoutDay || !hasScheduledWorkoutToday || finishedSessionsToday.length >= 1;
 
     const dayCompleted = computeDayCompletion({
       loggedSlots: distinctLoggedSlotIds.size,
@@ -537,6 +538,7 @@ export async function GET(req: NextRequest) {
       longestStreak: myLongestStreak,
       completedToday: myCompletedToday,
       localHour: dateInfo.localHour,
+      dayOfWeek: dateInfo.dayOfWeek,
     });
 
     const coupleRow = coupleRes.rows[0];

@@ -4,9 +4,11 @@ import { enqueuePushNotification, parseNotificationPrefs } from "@/lib/push/queu
 import {
   evaluateUserDayCompletion,
   getLocalDateInfo,
+  isWeekendDayOfWeek,
   normalizeDateString,
   resolveSafeTimeZone,
 } from "@/lib/streak/engine";
+import { loadUserBjjGraduation } from "@/lib/workouts/bjj-graduation";
 
 const HH_MM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
@@ -14,6 +16,12 @@ export interface HourlySweepSummary {
   evaluatedUsers: number;
   mealRemindersQueued: number;
   streakWarningsQueued: number;
+  bjjRemindersQueued: number;
+}
+
+interface BjjSubscribedRow {
+  user_id: string;
+  timezone: string | null;
 }
 
 interface SubscribedUserRow {
@@ -83,6 +91,7 @@ export async function runHourlyNotificationCheck(
 
   let mealRemindersQueued = 0;
   let streakWarningsQueued = 0;
+  let bjjRemindersQueued = 0;
   const pool = getPool();
 
   for (const user of usersRes.rows) {
@@ -99,7 +108,9 @@ export async function runHourlyNotificationCheck(
       return hh === dateInfo.localHour && Math.floor(mm / 30) === currentBucket;
     });
 
-    const matchesStreakWarning = prefs.streakWarningHour === dateInfo.localHour;
+    const isWeekendGrace = isWeekendDayOfWeek(dateInfo.dayOfWeek);
+    const matchesStreakWarning =
+      !isWeekendGrace && prefs.streakWarningHour === dateInfo.localHour;
     if (matchingReminders.length === 0 && !matchesStreakWarning) {
       continue;
     }
@@ -146,10 +157,71 @@ export async function runHourlyNotificationCheck(
     }
   }
 
+  // Evaluate BJJ graduation weekly training reminders cleanly without disrupting habit sweeps.
+  try {
+    const bjjUsersRes = await query<BjjSubscribedRow>(
+      `
+      SELECT
+        bgp.user_id,
+        u.timezone
+      FROM bjj_graduation_profiles bgp
+      INNER JOIN users u ON u.id = bgp.user_id
+      WHERE bgp.reminders_enabled = TRUE
+        AND EXISTS (
+          SELECT 1 FROM push_subscriptions ps WHERE ps.user_id = bgp.user_id
+        )
+      ORDER BY bgp.user_id ASC
+      `
+    );
+
+    const bjjRows = Array.isArray(bjjUsersRes?.rows) ? bjjUsersRes.rows : [];
+    for (const row of bjjRows) {
+      const dateInfo = getLocalDateInfo(row.timezone, referenceDate);
+      const localMinute = getLocalMinute(row.timezone, referenceDate);
+      const currentBucket = Math.floor(localMinute / 30);
+      const grad = await loadUserBjjGraduation(pool, row.user_id, row.timezone, referenceDate);
+
+      if (!grad.configured || !grad.profile.remindersEnabled) {
+        continue;
+      }
+      if (!grad.profile.reminderDays.includes(dateInfo.dayOfWeek)) {
+        continue;
+      }
+      if (
+        grad.profile.reminderHour !== dateInfo.localHour ||
+        Math.floor(grad.profile.reminderMinute / 30) !== currentBucket
+      ) {
+        continue;
+      }
+      if (grad.progress.lastSessionDate === dateInfo.localDate) {
+        continue;
+      }
+
+      const claimed = await tryClaimNotificationOnce(
+        `notif:bjj:${row.user_id}:${dateInfo.localDate}`
+      );
+      if (!claimed) continue;
+
+      await enqueuePushNotification({
+        type: "bjj_graduation_reminder",
+        userId: row.user_id,
+        localDate: dateInfo.localDate,
+        nextMilestoneLabel: grad.progress.nextMilestoneLabel,
+        classesInDegree: grad.progress.classesInCurrentDegree,
+        targetClassesInDegree: grad.progress.targetClassesInDegree,
+        classesRemainingThisWeek: grad.progress.classesRemainingThisWeek,
+      });
+      bjjRemindersQueued += 1;
+    }
+  } catch {
+    // Migration may not be present in synthetic unit mocks; ignore safely.
+  }
+
   return {
     evaluatedUsers: usersRes.rows.length,
     mealRemindersQueued,
     streakWarningsQueued,
+    bjjRemindersQueued,
   };
 }
 

@@ -139,17 +139,39 @@ export function getIsoDateDayOfWeek(localDate: string): number {
 }
 
 /**
- * Friday (`dayOfWeek === 5`) receives weekly streak grace so workout/day turbulence
- * never extinguishes the couple's streak.
+ * Weekend days (`0 = Sun`, `6 = Sat`) grant accountability grace ("colher de chá")
+ * so missing weekend check-ins or evening activity never penalizes users.
+ */
+export function isWeekendDayOfWeek(dayOfWeek: number): boolean {
+  return dayOfWeek === 0 || dayOfWeek === 6;
+}
+
+export function isWeekendDate(localDate: string): boolean {
+  return isWeekendDayOfWeek(getIsoDateDayOfWeek(localDate));
+}
+
+/**
+ * Friday (`5`), Saturday (`6`), and Sunday (`0`) grant workout / streak grace:
+ * weekly discipline is enforced Monday through Friday.
+ */
+export function isStreakGraceDayOfWeek(dayOfWeek: number): boolean {
+  return dayOfWeek === 5 || dayOfWeek === 6 || dayOfWeek === 0;
+}
+
+export function isStreakGraceDate(localDate: string): boolean {
+  return isStreakGraceDayOfWeek(getIsoDateDayOfWeek(localDate));
+}
+
+/**
+ * Friday (`dayOfWeek === 5`) receives weekly streak grace.
  */
 export function isFridayDate(localDate: string): boolean {
   return getIsoDateDayOfWeek(localDate) === 5;
 }
 
 /**
- * Returns `true` only when there is an uncovered missed day before `localDate`
- * that is NOT forgiven by Friday grace (`yesterday` being Friday when `lastDate`
- * is Thursday).
+ * Returns `true` only when at least one uncovered weekday missed day exists strictly
+ * between `lastDate` and `localDate` (all Fri/Sat/Sun grace gaps stay connected).
  */
 export function isStreakBrokenAcrossDates(
   lastDate: string | null,
@@ -158,10 +180,15 @@ export function isStreakBrokenAcrossDates(
   if (lastDate === null) return false;
   const yesterday = shiftLocalDate(localDate, -1);
   if (lastDate >= yesterday) return false;
-  if (isFridayDate(yesterday) && lastDate === shiftLocalDate(localDate, -2)) {
-    return false;
+
+  let cursor = yesterday;
+  for (let i = 0; i < 7 && cursor > lastDate; i += 1) {
+    if (!isStreakGraceDate(cursor)) {
+      return true;
+    }
+    cursor = shiftLocalDate(cursor, -1);
   }
-  return true;
+  return cursor > lastDate;
 }
 
 /**
@@ -279,10 +306,11 @@ export function computeDayCompletion(input: DayCompletionInput): boolean {
     return false;
   }
 
-  const isFridayGrace = input.dayOfWeek === 5;
+  const isGraceDay =
+    input.dayOfWeek !== undefined && isStreakGraceDayOfWeek(input.dayOfWeek);
   if (
     input.hasScheduledWorkoutToday &&
-    !isFridayGrace &&
+    !isGraceDay &&
     input.finishedWorkoutsToday < 1
   ) {
     return false;
@@ -309,15 +337,10 @@ export function applyConcurrentSafeCheckIn(
     };
   }
 
-  const yesterday = shiftLocalDate(localDate, -1);
-  const thursdayBeforeFriday = isFridayDate(yesterday)
-    ? shiftLocalDate(localDate, -2)
-    : null;
   const isConsecutive =
     state.currentStreak > 0 &&
-    (lastCompleted === yesterday ||
-      (thursdayBeforeFriday !== null &&
-        lastCompleted === thursdayBeforeFriday));
+    lastCompleted !== null &&
+    !isStreakBrokenAcrossDates(lastCompleted, localDate);
   const nextStreak = isConsecutive ? state.currentStreak + 1 : 1;
   const longestStreak = Math.max(state.longestStreak, nextStreak);
   const earnedFreeze = nextStreak > 0 && nextStreak % 7 === 0 ? 1 : 0;
@@ -332,9 +355,9 @@ export function applyConcurrentSafeCheckIn(
 }
 
 /**
- * Pure midnight rollover state transition (Spec Section 5 + Friday grace):
+ * Pure midnight rollover state transition (Spec Section 5 + Fri/Sat/Sun grace):
  * preserves streak without spending freeze tokens when `yesterdayDate` is Friday,
- * consumes 1 freeze token if `missedYesterday && currentStreak > 0 && freezeTokens > 0`,
+ * Saturday, or Sunday; consumes 1 freeze token if missed a weekday with `freezeTokens > 0`;
  * otherwise resets `currentStreak = 0` and flags `resetCouple = true`.
  */
 export function computeMidnightRolloverState(
@@ -350,7 +373,7 @@ export function computeMidnightRolloverState(
     };
   }
 
-  if (yesterdayDate && isFridayDate(yesterdayDate)) {
+  if (yesterdayDate && isStreakGraceDate(yesterdayDate)) {
     return {
       currentStreak: streakRow.currentStreak,
       freezeTokens: Math.max(0, streakRow.freezeTokens),
@@ -375,12 +398,14 @@ export function computeMidnightRolloverState(
 
 /**
  * Computes Apollo's home-screen emotional state (`fire` | `idle` | `sad` | `frozen`).
+ * On Saturday and Sunday, avoids guilty `sad` states in the evening (keeps `idle`).
  */
 export function computeApolloState(input: {
   currentStreak: number;
   longestStreak: number;
   completedToday: boolean;
   localHour: number;
+  dayOfWeek?: number;
 }): ApolloState {
   if (input.completedToday) {
     return "fire";
@@ -388,7 +413,9 @@ export function computeApolloState(input: {
   if (input.longestStreak > 0 && input.currentStreak === 0) {
     return "frozen";
   }
-  if (input.localHour >= 19) {
+  const isWeekend =
+    input.dayOfWeek !== undefined && isWeekendDayOfWeek(input.dayOfWeek);
+  if (input.localHour >= 19 && !isWeekend) {
     return "sad";
   }
   if (input.currentStreak > 0) {
@@ -544,9 +571,9 @@ export async function evaluateUserDayCompletion(
     finishedWorkoutsToday,
   });
 
-  const isFridayGrace = dateInfo.dayOfWeek === 5;
+  const isGraceDay = isStreakGraceDayOfWeek(dateInfo.dayOfWeek);
   const workoutCompleted =
-    isFridayGrace || !hasScheduledWorkoutToday || finishedWorkoutsToday >= 1;
+    isGraceDay || !hasScheduledWorkoutToday || finishedWorkoutsToday >= 1;
 
   const completed = computeDayCompletion({
     loggedSlots,

@@ -33,6 +33,7 @@ import {
 import { verifyCsrfOrigin, verifyCsrf } from "../src/lib/security/csrf";
 import { redactSensitive } from "../src/lib/security/logger";
 import {
+  MAX_USERS,
   registerSchema,
   loginSchema,
   pairCoupleSchema,
@@ -388,8 +389,12 @@ describe("Zero-Trust Auth & Security", () => {
     expect(sessionsStore.get("s2")?.revoked_at).not.toBeNull();
   });
 
-  it("allows open registration without inviteSecret (no 2-user cap) and rejects invalid non-empty invite codes", async () => {
-    // 1. Invalid non-empty inviteSecret -> 403
+  it("enforces TANDEM_INVITE_SECRET and MAX_USERS = 2 lock without aggregate FOR UPDATE", async () => {
+    process.env.PUBLIC_REGISTRATION_ENABLED = "false";
+    try {
+      expect(MAX_USERS).toBe(2);
+
+    // Invalid invite secret -> 403
     mockQuery.mockResolvedValue({ rows: [] });
     const badInviteReq = new NextRequest("http://localhost:3000/api/auth/register", {
       method: "POST",
@@ -408,59 +413,44 @@ describe("Zero-Trust Auth & Security", () => {
     expect(badInviteRes.status).toBe(403);
     expect(badInviteRes.headers.get("cache-control")).toBe("private, no-store");
 
-    // 2. Open registration WITHOUT inviteSecret -> 201 (works regardless of existing user count)
-    const openTx = {
+    // 2 existing users -> MAX_USERS=2 blocks 3rd user with 403
+    const executedSql: string[] = [];
+    const capTx = {
       query: vi.fn(async (sql: string) => {
-        if (sql.includes("SELECT id FROM users WHERE email")) {
-          return { rows: [] };
-        }
-        if (sql.includes("INSERT INTO users")) {
-          return {
-            rows: [
-              {
-                id: "u-friend-3",
-                email: "amigo@tandem.app",
-                display_name: "Lucas",
-                avatar_url: null,
-                timezone: "America/Sao_Paulo",
-                daily_water_goal_ml: 2000,
-                daily_kcal_target: null,
-                notification_prefs: {},
-                onboarding_completed: false,
-                created_at: new Date().toISOString(),
-              },
-            ],
-          };
-        }
-        if (sql.includes("INSERT INTO sessions")) {
-          return { rows: [{ id: "sess-3" }] };
+        executedSql.push(sql);
+        if (sql.includes("SELECT id FROM users FOR UPDATE")) {
+          return { rows: [{ id: "u1" }, { id: "u2" }] };
         }
         return { rows: [] };
       }),
     };
-    mockWithTransaction.mockImplementationOnce(async (fn) => fn(openTx));
+    mockWithTransaction.mockImplementationOnce(async (fn) => fn(capTx));
 
-    const openReq = new NextRequest("http://localhost:3000/api/auth/register", {
+    const capReq = new NextRequest("http://localhost:3000/api/auth/register", {
       method: "POST",
       headers: {
         origin: "http://localhost:3000",
         "content-type": "application/json",
       },
       body: JSON.stringify({
-        email: "Amigo@tandem.app",
-        displayName: "Lucas",
+        email: "intruder@tandem.app",
+        displayName: "Intruder",
         password: "StrongPassword!2026",
+        inviteSecret: TEST_INVITE_SECRET,
       }),
     });
-    const openRes = await registerPost(openReq);
-    expect(openRes.status).toBe(201);
-    const openJson = await openRes.json();
-    expect(openJson.user.id).toBe("u-friend-3");
-    expect(openJson.coupleId).toBeNull();
+    const capRes = await registerPost(capReq);
+    expect(capRes.status).toBe(403);
+    expect(capRes.headers.get("cache-control")).toBe("private, no-store");
+    expect(executedSql.some((s) => /pg_advisory_xact_lock/i.test(s))).toBe(true);
+    expect(executedSql.some((s) => /SELECT\s+COUNT\s*\(\*\).*FOR\s+UPDATE/i.test(s))).toBe(false);
 
-    // 3. Valid user registration with matching inviteSecret still works -> 201 + cookies + no password_hash
+    // Valid 1st user registration -> 201 + cookies + no password_hash
     const okTx = {
       query: vi.fn(async (sql: string) => {
+        if (sql.includes("SELECT id FROM users FOR UPDATE")) {
+          return { rows: [] };
+        }
         if (sql.includes("SELECT id FROM users WHERE email")) {
           return { rows: [] };
         }
@@ -512,6 +502,9 @@ describe("Zero-Trust Auth & Security", () => {
     expect(okBody.user.passwordHash).toBeUndefined();
     expect(okRes.cookies.get(ACCESS_COOKIE_NAME)?.httpOnly).toBe(true);
     expect(okRes.cookies.get(REFRESH_COOKIE_NAME)?.httpOnly).toBe(true);
+    } finally {
+      delete process.env.PUBLIC_REGISTRATION_ENABLED;
+    }
   });
 
   it("enforces login rate limiting, logout revocation, /api/auth/me, and couple/pair", async () => {

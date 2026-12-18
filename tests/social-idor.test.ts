@@ -1098,11 +1098,11 @@ describe("Social Feed Security, IDOR, Push & Worker", () => {
       })
     ).resolves.toEqual({ sent: 0, pruned: 1 });
 
-    // 2. Worker hourly check alerts incomplete user at 20:00 local time and skips completed users
+    // 2. Worker hourly check alerts incomplete user at 20:00 local weekday time and skips completed users
     vi.clearAllMocks();
     process.env.REDIS_URL = "redis://localhost:6379";
-    // 2026-11-21T23:00:00.000Z is 20:00 in America/Sao_Paulo (UTC-3)
-    const refTime = new Date("2026-11-21T23:00:00.000Z");
+    // 2026-11-23T23:00:00.000Z is Monday 20:00 in America/Sao_Paulo (UTC-3)
+    const refTime = new Date("2026-11-23T23:00:00.000Z");
 
     mockQuery.mockImplementation(async (sql: string, params: unknown[] = []) => {
       if (sql.includes("FROM users u") && sql.includes("push_subscriptions")) {
@@ -1130,7 +1130,7 @@ describe("Social Feed Security, IDOR, Push & Worker", () => {
                 pushPartnerEvents: true,
               },
               current_streak: 7,
-              last_completed_date: "2026-11-21",
+              last_completed_date: "2026-11-23",
             },
           ],
         };
@@ -1817,6 +1817,7 @@ describe("Social Feed Security, IDOR, Push & Worker", () => {
         evaluatedUsers: 0,
         mealRemindersQueued: 0,
         streakWarningsQueued: 0,
+        bjjRemindersQueued: 0,
       });
       expect(getBody.rollover).toBeDefined();
 
@@ -2606,8 +2607,8 @@ describe("Social Feed Security, IDOR, Push & Worker", () => {
     );
     expect(sessionDel?.params).toEqual([WORKOUT_SESSION_ID, USER_A_ID]);
 
-    expect(mockDelCacheKeys).toHaveBeenCalledWith(
-      expect.stringContaining(`today:${USER_A_ID}:2026-11-23`)
+    expect(mockDelCacheKeys.mock.calls.flat()).toContain(
+      `today:${USER_A_ID}:2026-11-23`
     );
     expect(mockDelCacheKeys).toHaveBeenCalledWith(`feed:${COUPLE_A_ID}:p1`);
   });

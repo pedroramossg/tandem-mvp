@@ -65,6 +65,8 @@ export type PushJobType =
   | "feed_reaction"
   | "meal_reminder"
   | "streak_warning"
+  | "bjj_graduation_reminder"
+  | "bjj_graduation_milestone"
   | "midnight_rollover";
 
 export interface WebPushNotificationPayload {
@@ -124,6 +126,22 @@ export type PushJobData =
       localDate: string;
       currentStreak: number;
       warningHour: number;
+    }
+  | {
+      type: "bjj_graduation_reminder";
+      userId: string;
+      localDate: string;
+      nextMilestoneLabel: string;
+      classesInDegree: number;
+      targetClassesInDegree: number;
+      classesRemainingThisWeek: number;
+    }
+  | {
+      type: "bjj_graduation_milestone";
+      userId: string;
+      localDate: string;
+      headline: string;
+      body: string;
     }
   | {
       type: "midnight_rollover";
@@ -400,6 +418,23 @@ export function buildPushPayload(
             : "Ainda dá tempo de completar suas metas de hoje no Tandem!",
         url: "/",
         tag: `tandem-streak-${job.localDate}`.slice(0, 64),
+      };
+    case "bjj_graduation_reminder":
+      return {
+        title: `Tatame rumo ao ${job.nextMilestoneLabel}`,
+        body:
+          job.classesRemainingThisWeek > 0
+            ? `${job.classesInDegree}/${job.targetClassesInDegree} aulas · falta${job.classesRemainingThisWeek === 1 ? "" : "m"} ${job.classesRemainingThisWeek} treino${job.classesRemainingThisWeek === 1 ? "" : "s"} esta semana para manter o ritmo!`
+            : `${job.classesInDegree}/${job.targetClassesInDegree} aulas concluídas neste grau. Bora para o tatame!`,
+        url: "/treino",
+        tag: `tandem-bjj-${job.localDate}`.slice(0, 64),
+      };
+    case "bjj_graduation_milestone":
+      return {
+        title: job.headline.slice(0, 120),
+        body: job.body.slice(0, 240),
+        url: "/treino",
+        tag: `tandem-bjj-milestone-${job.localDate}`.slice(0, 64),
       };
     case "midnight_rollover":
       return null;

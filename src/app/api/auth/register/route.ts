@@ -9,11 +9,18 @@ import {
 import { csrfForbiddenResponse, verifyCsrf } from "@/lib/security/csrf";
 import { redactSensitive, writeAuditLog } from "@/lib/security/logger";
 import { hashPassword } from "@/lib/security/password";
-import { parseJsonBody, registerSchema } from "@/lib/security/schemas";
 import {
+  MAX_USERS,
+  parseJsonBody,
+  registerSchema,
+} from "@/lib/security/schemas";
+import {
+  ACCESS_TOKEN_TTL_SECONDS,
   REFRESH_TOKEN_TTL_SECONDS,
   generateRefreshToken,
   getRequestSignals,
+  isNativeClientRequest,
+  isPublicRegistrationEnabled,
   setAuthCookies,
   sha256Hex,
   signAccessToken,
@@ -21,6 +28,8 @@ import {
   timingSafeEqualSecret,
 } from "@/lib/security/session";
 import { getLocalDateInfo } from "@/lib/streak/engine";
+
+const REGISTER_LOCK_KEY = 746164656;
 
 interface UnpairedCoupleRow {
   id: string;
@@ -82,30 +91,62 @@ export async function POST(req: NextRequest) {
     return parsed.response;
   }
 
+  const publicMode = isPublicRegistrationEnabled();
   let matchedInviteCoupleId: string | null = null;
 
-  if (parsed.data.inviteSecret) {
-    const expectedInviteSecret = process.env.TANDEM_INVITE_SECRET?.trim() ?? "";
-    const secretMatches =
-      expectedInviteSecret.length > 0 &&
-      timingSafeEqualSecret(parsed.data.inviteSecret, expectedInviteSecret);
-
-    if (!secretMatches) {
-      const candidateCode = parsed.data.inviteSecret
-        .trim()
-        .replace(/\s+/g, "")
-        .toUpperCase();
-      if (candidateCode.length >= 6 && /^[A-Z0-9-]+$/.test(candidateCode)) {
-        const candidateHash = sha256Hex(candidateCode);
-        const unpairedCouples = await query<UnpairedCoupleRow>(
+  const findMatchingCoupleInvite = async (
+    rawCode: string,
+    filterByHashInQuery: boolean
+  ): Promise<string | null> => {
+    const candidateCode = rawCode.trim().replace(/\s+/g, "").toUpperCase();
+    if (candidateCode.length < 6 || !/^[A-Z0-9-]+$/.test(candidateCode)) {
+      return null;
+    }
+    const candidateHash = sha256Hex(candidateCode);
+    const unpairedCouples = filterByHashInQuery
+      ? await query<UnpairedCoupleRow>(
+          `SELECT id, invite_code_hash, partner_a_id, partner_b_id FROM couples WHERE partner_b_id IS NULL AND invite_code_hash = $1`,
+          [candidateHash]
+        )
+      : await query<UnpairedCoupleRow>(
           `SELECT id, invite_code_hash, partner_a_id, partner_b_id FROM couples WHERE partner_b_id IS NULL`
         );
-        for (const c of unpairedCouples.rows) {
-          if (timingSafeEqualHex(candidateHash, c.invite_code_hash)) {
-            matchedInviteCoupleId = c.id;
-          }
-        }
+
+    let matched: string | null = null;
+    for (const c of unpairedCouples.rows) {
+      if (timingSafeEqualHex(candidateHash, c.invite_code_hash)) {
+        matched = c.id;
       }
+    }
+    return matched;
+  };
+
+  if (!publicMode) {
+    if (!parsed.data.inviteSecret) {
+      return jsonNoStore({ error: "Invalid request payload" }, 400);
+    }
+
+    const expectedInviteSecret = process.env.TANDEM_INVITE_SECRET?.trim() ?? "";
+    if (!expectedInviteSecret) {
+      console.error(
+        JSON.stringify({
+          type: "auth_config_error",
+          message: "TANDEM_INVITE_SECRET is not configured",
+        })
+      );
+      return jsonNoStore({ error: "Registration unavailable" }, 503);
+    }
+
+    const secretMatches = timingSafeEqualSecret(
+      parsed.data.inviteSecret,
+      expectedInviteSecret
+    );
+
+    if (!secretMatches) {
+      matchedInviteCoupleId = await findMatchingCoupleInvite(
+        parsed.data.inviteSecret,
+        false
+      );
 
       if (!matchedInviteCoupleId) {
         await writeAuditLog({
@@ -114,8 +155,23 @@ export async function POST(req: NextRequest) {
           ipHash: signals.ipHash,
           metadata: { email: parsed.data.email },
         });
-        return jsonNoStore({ error: "Invalid invite code" }, 403);
+        return jsonNoStore({ error: "Invalid invite secret" }, 403);
       }
+    }
+  } else if (parsed.data.inviteSecret) {
+    matchedInviteCoupleId = await findMatchingCoupleInvite(
+      parsed.data.inviteSecret,
+      true
+    );
+
+    if (!matchedInviteCoupleId) {
+      await writeAuditLog({
+        action: "auth.register.invalid_invite",
+        target: "auth/register",
+        ipHash: signals.ipHash,
+        metadata: { email: parsed.data.email },
+      });
+      return jsonNoStore({ error: "Invalid invite code" }, 403);
     }
   }
 
@@ -127,6 +183,31 @@ export async function POST(req: NextRequest) {
 
   try {
     const outcome = await withTransaction<RegisterTxOutcome>(async (tx) => {
+      if (!publicMode) {
+        // Serialize concurrent signups even when users table has 0 or 1 rows.
+        await tx.query(`SELECT pg_advisory_xact_lock(${REGISTER_LOCK_KEY})`);
+        const lockedUsers = await tx.query<{ id: string }>(
+          `SELECT id FROM users FOR UPDATE`
+        );
+
+        if (lockedUsers.rows.length >= MAX_USERS) {
+          await writeAuditLog(
+            {
+              action: "auth.register.cap_reached",
+              target: "users",
+              ipHash: signals.ipHash,
+              metadata: { email: parsed.data.email },
+            },
+            tx
+          );
+          return {
+            ok: false,
+            status: 403,
+            error: "Couple registration cap reached",
+          };
+        }
+      }
+
       const existing = await tx.query<{ id: string }>(
         `SELECT id FROM users WHERE email = $1 LIMIT 1`,
         [parsed.data.email]
@@ -165,6 +246,8 @@ export async function POST(req: NextRequest) {
           email,
           display_name,
           avatar_url,
+          accent_color,
+          avatar_ring_color,
           timezone,
           daily_water_goal_ml,
           daily_kcal_target,
@@ -265,10 +348,26 @@ export async function POST(req: NextRequest) {
       coupleId: outcome.coupleId,
       sessionId: outcome.sessionId,
     });
+    const sanitizedUser = sanitizeUser(outcome.user);
+
+    if (isNativeClientRequest(req)) {
+      return jsonNoStore(
+        {
+          user: sanitizedUser,
+          coupleId: outcome.coupleId,
+          tokens: {
+            accessToken,
+            refreshToken,
+            expiresIn: ACCESS_TOKEN_TTL_SECONDS,
+          },
+        },
+        201
+      );
+    }
 
     const res = jsonNoStore(
       {
-        user: sanitizeUser(outcome.user),
+        user: sanitizedUser,
         coupleId: outcome.coupleId,
       },
       201

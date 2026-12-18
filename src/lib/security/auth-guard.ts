@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { query, withTransaction } from "@/lib/db/pool";
+import type { TransactionClient } from "@/lib/db/tx";
 import {
   normalizeAppAccent,
   normalizeAvatarRingColor,
@@ -12,6 +13,8 @@ import {
   NO_STORE_HEADERS,
   REFRESH_COOKIE_NAME,
   REFRESH_TOKEN_TTL_SECONDS,
+  extractBearerToken,
+  generateInviteCode,
   generateRefreshToken,
   getCookieFromRequest,
   getRequestSignals,
@@ -25,6 +28,7 @@ export interface AuthContext {
   userId: string;
   coupleId: string | null;
   sessionId: string;
+  authMethod?: "cookie" | "bearer";
   refreshedCookies?: {
     accessToken: string;
     refreshToken?: string;
@@ -334,10 +338,213 @@ async function rotateFromRefreshToken(
 }
 
 /**
- * Verifies the caller's session via `tandem_access` cookie or transparent `tandem_refresh` rotation,
- * enforcing non-revoked DB sessions and device signal binding. Throws `AuthError` (401) on failure.
+ * Rotates a refresh token into a new session and fresh access/refresh token pair.
+ */
+export async function rotateSessionFromRefreshToken(
+  refreshToken: string,
+  signals: { ipHash: string; userAgentHash: string }
+): Promise<AuthContext> {
+  return rotateFromRefreshToken(refreshToken, signals);
+}
+
+async function verifyActiveSessionInDb(
+  sessionId: string,
+  userId: string,
+  signals: { ipHash: string; userAgentHash: string }
+): Promise<SessionLookupRow> {
+  const sessionRes = await query<SessionLookupRow>(
+    `
+    SELECT
+      s.id,
+      s.user_id,
+      s.ip_hash,
+      s.user_agent_hash,
+      s.expires_at,
+      s.revoked_at,
+      c.id AS couple_id
+    FROM sessions s
+    LEFT JOIN couples c
+      ON c.partner_a_id = s.user_id OR c.partner_b_id = s.user_id
+    WHERE s.id = $1 AND s.user_id = $2
+    LIMIT 1
+    `,
+    [sessionId, userId]
+  );
+
+  const row = sessionRes.rows[0];
+  if (
+    !row ||
+    row.revoked_at !== null ||
+    new Date(row.expires_at).getTime() <= Date.now()
+  ) {
+    throw new AuthError(
+      "Session expired or revoked",
+      401,
+      "SESSION_INVALID"
+    );
+  }
+
+  if (row.user_agent_hash !== signals.userAgentHash) {
+    await query(
+      `UPDATE sessions SET revoked_at = NOW() WHERE id = $1 AND revoked_at IS NULL`,
+      [row.id]
+    );
+    await writeAuditLog({
+      actorUserId: row.user_id,
+      action: "auth.session.ua_mismatch",
+      target: `session:${row.id}`,
+      ipHash: signals.ipHash,
+    });
+    throw new AuthError(
+      "Session device mismatch",
+      401,
+      "SESSION_DEVICE_MISMATCH"
+    );
+  }
+
+  if (row.ip_hash !== signals.ipHash) {
+    await query(
+      `UPDATE sessions SET ip_hash = $1 WHERE id = $2 AND revoked_at IS NULL`,
+      [signals.ipHash, row.id]
+    );
+    await writeAuditLog({
+      actorUserId: row.user_id,
+      action: "auth.session.ip_changed",
+      target: `session:${row.id}`,
+      ipHash: signals.ipHash,
+    });
+  }
+
+  return row;
+}
+
+export interface DetachCoupleResult {
+  coupleId: string | null;
+  remainingPartnerId: string | null;
+  remainingPartnerTimezone: string | null;
+}
+
+/**
+ * Safely detaches `userId` from their active couple inside an open transaction.
+ * Promotes a remaining `partner_b` to `partner_a_id` with a fresh invite code so
+ * `partner_a_id ON DELETE CASCADE` never deletes the remaining partner's data.
+ */
+export async function detachUserFromCouple(
+  tx: Pick<TransactionClient, "query">,
+  userId: string
+): Promise<DetachCoupleResult> {
+  const coupleRes = await tx.query<{
+    id: string;
+    partner_a_id: string;
+    partner_b_id: string | null;
+  }>(
+    `
+    SELECT id, partner_a_id, partner_b_id
+    FROM couples
+    WHERE partner_a_id = $1 OR partner_b_id = $1
+    FOR UPDATE
+    `,
+    [userId]
+  );
+
+  const couple = coupleRes.rows[0];
+  if (!couple) {
+    return {
+      coupleId: null,
+      remainingPartnerId: null,
+      remainingPartnerTimezone: null,
+    };
+  }
+
+  let remainingPartnerId: string | null = null;
+  if (couple.partner_b_id !== null) {
+    const inviteCode = generateInviteCode();
+    const inviteCodeHash = sha256Hex(inviteCode);
+
+    if (couple.partner_a_id === userId) {
+      remainingPartnerId = couple.partner_b_id;
+      await tx.query(
+        `
+        UPDATE couples
+        SET partner_a_id = $1,
+            partner_b_id = NULL,
+            couple_streak = 0,
+            last_both_completed_date = NULL,
+            invite_code_hash = $2,
+            invite_code_preview = $3
+        WHERE id = $4
+        `,
+        [remainingPartnerId, inviteCodeHash, inviteCode, couple.id]
+      );
+    } else {
+      remainingPartnerId = couple.partner_a_id;
+      await tx.query(
+        `
+        UPDATE couples
+        SET partner_b_id = NULL,
+            couple_streak = 0,
+            last_both_completed_date = NULL,
+            invite_code_hash = $1,
+            invite_code_preview = $2
+        WHERE id = $3
+        `,
+        [inviteCodeHash, inviteCode, couple.id]
+      );
+    }
+  } else {
+    await tx.query(`DELETE FROM couples WHERE id = $1`, [couple.id]);
+  }
+
+  let remainingPartnerTimezone: string | null = null;
+  if (remainingPartnerId) {
+    const partnerRes = await tx.query<{ timezone: string | null }>(
+      `SELECT timezone FROM users WHERE id = $1 LIMIT 1`,
+      [remainingPartnerId]
+    );
+    remainingPartnerTimezone = partnerRes.rows[0]?.timezone ?? null;
+  }
+
+  return {
+    coupleId: couple.id,
+    remainingPartnerId,
+    remainingPartnerTimezone,
+  };
+}
+
+/**
+ * Verifies the caller's session via `Authorization: Bearer` token, `tandem_access` cookie,
+ * or transparent `tandem_refresh` rotation, enforcing non-revoked DB sessions and device
+ * signal binding. Throws `AuthError` (401) on failure.
  */
 export async function requireAuth(req: Request): Promise<AuthContext> {
+  const bearerToken = extractBearerToken(req);
+  if (bearerToken !== null) {
+    const checked = verifyAccessTokenDetailed(bearerToken);
+    if (!checked.ok) {
+      throw new AuthError(
+        checked.reason === "expired"
+          ? "Session expired"
+          : "Invalid session token",
+        401,
+        checked.reason === "expired" ? "TOKEN_EXPIRED" : "INVALID_TOKEN"
+      );
+    }
+
+    const signals = getRequestSignals(req);
+    const row = await verifyActiveSessionInDb(
+      checked.payload.sessionId,
+      checked.payload.userId,
+      signals
+    );
+
+    return {
+      userId: row.user_id,
+      coupleId: row.couple_id ?? null,
+      sessionId: row.id,
+      authMethod: "bearer",
+    };
+  }
+
   const accessToken = getCookieFromRequest(req, ACCESS_COOKIE_NAME);
   const refreshToken = getCookieFromRequest(req, REFRESH_COOKIE_NAME);
 
@@ -354,74 +561,19 @@ export async function requireAuth(req: Request): Promise<AuthContext> {
       if (!refreshToken) {
         throw new AuthError("Session expired", 401, "TOKEN_EXPIRED");
       }
-      return rotateFromRefreshToken(refreshToken, getRequestSignals(req));
+      const rotated = await rotateFromRefreshToken(
+        refreshToken,
+        getRequestSignals(req)
+      );
+      return { ...rotated, authMethod: "cookie" };
     }
 
     const signals = getRequestSignals(req);
-
-    const { userId, sessionId } = checked.payload;
-    const sessionRes = await query<SessionLookupRow>(
-      `
-      SELECT
-        s.id,
-        s.user_id,
-        s.ip_hash,
-        s.user_agent_hash,
-        s.expires_at,
-        s.revoked_at,
-        c.id AS couple_id
-      FROM sessions s
-      LEFT JOIN couples c
-        ON c.partner_a_id = s.user_id OR c.partner_b_id = s.user_id
-      WHERE s.id = $1 AND s.user_id = $2
-      LIMIT 1
-      `,
-      [sessionId, userId]
+    const row = await verifyActiveSessionInDb(
+      checked.payload.sessionId,
+      checked.payload.userId,
+      signals
     );
-
-    const row = sessionRes.rows[0];
-    if (
-      !row ||
-      row.revoked_at !== null ||
-      new Date(row.expires_at).getTime() <= Date.now()
-    ) {
-      throw new AuthError(
-        "Session expired or revoked",
-        401,
-        "SESSION_INVALID"
-      );
-    }
-
-    if (row.user_agent_hash !== signals.userAgentHash) {
-      await query(
-        `UPDATE sessions SET revoked_at = NOW() WHERE id = $1 AND revoked_at IS NULL`,
-        [row.id]
-      );
-      await writeAuditLog({
-        actorUserId: row.user_id,
-        action: "auth.session.ua_mismatch",
-        target: `session:${row.id}`,
-        ipHash: signals.ipHash,
-      });
-      throw new AuthError(
-        "Session device mismatch",
-        401,
-        "SESSION_DEVICE_MISMATCH"
-      );
-    }
-
-    if (row.ip_hash !== signals.ipHash) {
-      await query(
-        `UPDATE sessions SET ip_hash = $1 WHERE id = $2 AND revoked_at IS NULL`,
-        [signals.ipHash, row.id]
-      );
-      await writeAuditLog({
-        actorUserId: row.user_id,
-        action: "auth.session.ip_changed",
-        target: `session:${row.id}`,
-        ipHash: signals.ipHash,
-      });
-    }
 
     const tokenAgeSec = Math.floor(Date.now() / 1000) - checked.payload.iat;
     if (tokenAgeSec >= 3600) {
@@ -437,6 +589,7 @@ export async function requireAuth(req: Request): Promise<AuthContext> {
         userId: row.user_id,
         coupleId: row.couple_id ?? null,
         sessionId: row.id,
+        authMethod: "cookie",
         refreshedCookies: {
           accessToken: signAccessToken({
             userId: row.user_id,
@@ -452,11 +605,16 @@ export async function requireAuth(req: Request): Promise<AuthContext> {
       userId: row.user_id,
       coupleId: row.couple_id ?? null,
       sessionId: row.id,
+      authMethod: "cookie",
     };
   }
 
   if (refreshToken) {
-    return rotateFromRefreshToken(refreshToken, getRequestSignals(req));
+    const rotated = await rotateFromRefreshToken(
+      refreshToken,
+      getRequestSignals(req)
+    );
+    return { ...rotated, authMethod: "cookie" };
   }
 
   throw new AuthError("Authentication required", 401, "UNAUTHENTICATED");

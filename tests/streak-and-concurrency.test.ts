@@ -11,6 +11,7 @@ const mockDelCacheKeys = vi.fn();
 vi.mock("@/lib/db/pool", () => ({
   query: (...args: unknown[]) => mockQuery(...args),
   withTransaction: (...args: unknown[]) => mockWithTransaction(...args),
+  getPool: () => ({ query: (...args: unknown[]) => mockQuery(...args) }),
 }));
 
 vi.mock("@/lib/cache/redis", () => ({
@@ -18,6 +19,7 @@ vi.mock("@/lib/cache/redis", () => ({
   getCachedJson: (...args: unknown[]) => mockGetCachedJson(...args),
   setCachedJson: (...args: unknown[]) => mockSetCachedJson(...args),
   delCacheKeys: (...args: unknown[]) => mockDelCacheKeys(...args),
+  getRedis: () => null,
 }));
 
 import {
@@ -32,6 +34,7 @@ import {
   computeWorkoutVolumeKg,
   type QueryableClient,
 } from "../src/lib/streak/engine";
+import { runHourlyNotificationCheck } from "../src/lib/push/sweep";
 import { EXERCISE_CATALOG, searchExercises } from "../src/lib/catalog/exercises";
 import * as pushQueueModule from "../src/lib/push/queue";
 import { GET as todayGet } from "../src/app/api/today/route";
@@ -212,9 +215,17 @@ describe("Streak Engine & Race Protection", () => {
       computeMidnightRolloverState({ currentStreak: 5, freezeTokens: 0 }, true, "2026-11-27")
     ).toEqual({ currentStreak: 5, freezeTokens: 0, resetCouple: false });
 
-    // Saturday (2026-11-28) with 0 freeze tokens still resets
+    // Saturday (2026-11-28) & Sunday (2026-11-29) preserve streak without spending freeze tokens
     expect(
       computeMidnightRolloverState({ currentStreak: 5, freezeTokens: 0 }, true, "2026-11-28")
+    ).toEqual({ currentStreak: 5, freezeTokens: 0, resetCouple: false });
+    expect(
+      computeMidnightRolloverState({ currentStreak: 5, freezeTokens: 0 }, true, "2026-11-29")
+    ).toEqual({ currentStreak: 5, freezeTokens: 0, resetCouple: false });
+
+    // Weekday Tuesday (2026-11-24) with 0 freeze tokens still resets
+    expect(
+      computeMidnightRolloverState({ currentStreak: 5, freezeTokens: 0 }, true, "2026-11-24")
     ).toEqual({ currentStreak: 0, freezeTokens: 0, resetCouple: true });
 
     // 3. Thursday check-in (2026-11-26) connects consecutively across missed Friday into Saturday (2026-11-28)
@@ -398,10 +409,10 @@ describe("Streak Engine & Race Protection", () => {
   it("resets stale couple_streak before advancing when a missed-day check-in happens before midnight rollover cron", async () => {
     const coupleState = {
       couple_streak: 5,
-      last_both_completed_date: "2026-11-20",
+      last_both_completed_date: "2026-11-16",
     };
     const partnerState = {
-      last_completed_date: "2026-11-20", // missed Saturday 2026-11-21 (non-Friday)!
+      last_completed_date: "2026-11-16", // missed Tuesday 2026-11-17 (non-grace weekday)!
       current_streak: 5,
       partner_timezone: "America/Sao_Paulo",
     };
@@ -410,10 +421,10 @@ describe("Streak Engine & Race Protection", () => {
       current_streak: 5,
       longest_streak: 5,
       freeze_tokens: 0,
-      last_completed_date: "2026-11-20", // missed Saturday 2026-11-21 (non-Friday)!
+      last_completed_date: "2026-11-16", // missed Tuesday 2026-11-17 (non-grace weekday)!
     };
 
-    const refNow = new Date("2026-11-22T12:00:00.000Z");
+    const refNow = new Date("2026-11-18T12:00:00.000Z");
 
     const buildTx = (actingUserId: string): QueryableClient =>
       ({
@@ -487,22 +498,22 @@ describe("Streak Engine & Race Protection", () => {
         }),
       }) as unknown as QueryableClient;
 
-    // Partner A checks in on Sunday 2026-11-22 after missing Saturday -> couple_streak resets to 0
+    // Partner A checks in on Wednesday 2026-11-18 after missing Tuesday -> couple_streak resets to 0
     const resA = await applyAtomicStreakCheckIn(buildTx(USER_A_ID), {
       userId: USER_A_ID,
       coupleId: COUPLE_A_ID,
-      localDate: "2026-11-22",
+      localDate: "2026-11-18",
       referenceDate: refNow,
     });
     expect(resA.currentStreak).toBe(1);
     expect(resA.coupleStreak).toBe(0);
     expect(coupleState.couple_streak).toBe(0);
 
-    // Partner B also checks in on Sunday 2026-11-22 -> couple_streak becomes 1 (NEVER inflated 5 -> 6)
+    // Partner B also checks in on Wednesday 2026-11-18 -> couple_streak becomes 1 (NEVER inflated 5 -> 6)
     const resB = await applyAtomicStreakCheckIn(buildTx(USER_B_ID), {
       userId: USER_B_ID,
       coupleId: COUPLE_A_ID,
-      localDate: "2026-11-22",
+      localDate: "2026-11-18",
       referenceDate: refNow,
     });
     expect(resB.currentStreak).toBe(1);
@@ -530,11 +541,11 @@ describe("Streak Engine & Race Protection", () => {
     expect(badSecretRes.status).toBe(401);
 
     // Valid CRON_SECRET runs rollover idempotently (sets last_completed_date = yesterday on freeze use)
-    const now = new Date("2026-11-22T03:05:00.000Z"); // 2026-11-22 00:05 in Sao Paulo -> yesterday = 2026-11-21
+    const now = new Date("2026-11-18T03:05:00.000Z"); // 2026-11-18 00:05 in Sao Paulo (Wed) -> yesterday = 2026-11-17 (Tue)
     const userState = {
       current_streak: 8,
       freeze_tokens: 1,
-      last_completed_date: "2026-11-20",
+      last_completed_date: "2026-11-16",
       couple_streak: 4,
     };
 
@@ -575,7 +586,7 @@ describe("Streak Engine & Race Protection", () => {
     expect(summary1.freezesUsed).toBe(1);
     expect(summary1.streaksReset).toBe(0);
     expect(userState.freeze_tokens).toBe(0);
-    expect(userState.last_completed_date).toBe("2026-11-21");
+    expect(userState.last_completed_date).toBe("2026-11-17");
 
     // Second run on the same day must NOT consume another freeze or reset streak
     mockQuery.mockResolvedValueOnce({
@@ -591,7 +602,7 @@ describe("Streak Engine & Race Protection", () => {
     let coupleResetGuardParam: unknown = null;
     const coupleState = {
       couple_streak: 2,
-      last_both_completed_date: "2026-11-22", // today already earned!
+      last_both_completed_date: "2026-11-18", // today already earned!
     };
     mockQuery.mockResolvedValueOnce({
       rows: [{ id: USER_A_ID, timezone: "America/Sao_Paulo", couple_id: COUPLE_A_ID }],
@@ -611,7 +622,7 @@ describe("Streak Engine & Race Protection", () => {
                   current_streak: 5,
                   longest_streak: 5,
                   freeze_tokens: 0,
-                  last_completed_date: "2026-11-20",
+                  last_completed_date: "2026-11-16",
                 },
               ],
             };
@@ -641,7 +652,7 @@ describe("Streak Engine & Race Protection", () => {
     );
     expect(rolloverCoupleIdx).toBeGreaterThanOrEqual(0);
     expect(rolloverStreakIdx).toBeGreaterThan(rolloverCoupleIdx);
-    expect(coupleResetGuardParam).toBe("2026-11-21");
+    expect(coupleResetGuardParam).toBe("2026-11-17");
     expect(coupleState.couple_streak).toBe(2); // Preserved because last_both_completed_date is today!
 
     // HTTP route with valid Bearer secret succeeds
@@ -2437,5 +2448,100 @@ describe("Streak Engine & Race Protection", () => {
       activity: "bike",
       distanceKm: 12.5,
     });
+  });
+
+  it("grants Saturday and Sunday weekend grace across check-ins, Apollo state, and push streak warnings", async () => {
+    // 1. Saturday (6) and Sunday (0) waive scheduled workouts just like Friday (5)
+    for (const graceDow of [0, 5, 6]) {
+      expect(
+        computeDayCompletion({
+          loggedSlots: 4,
+          totalActiveSlots: 5,
+          hasScheduledWorkoutToday: true,
+          finishedWorkoutsToday: 0,
+          dayOfWeek: graceDow,
+        })
+      ).toBe(true);
+    }
+
+    // 2. Friday check-in -> skipped Saturday & Sunday -> Monday check-in connects consecutively
+    const monAfterWeekend = applyConcurrentSafeCheckIn(
+      { currentStreak: 5, longestStreak: 5, freezeTokens: 0, lastCompletedDate: "2026-11-27" },
+      "2026-11-30"
+    );
+    expect(monAfterWeekend.currentStreak).toBe(6);
+
+    // 3. Thursday check-in -> skipped Fri + Sat + Sun -> Monday connects consecutively
+    const monAfterThu = applyConcurrentSafeCheckIn(
+      { currentStreak: 4, longestStreak: 4, freezeTokens: 0, lastCompletedDate: "2026-11-26" },
+      "2026-11-30"
+    );
+    expect(monAfterThu.currentStreak).toBe(5);
+
+    // 4. Weekend check-in still grants +1 bonus streak
+    const satBonus = applyConcurrentSafeCheckIn(
+      { currentStreak: 5, longestStreak: 5, freezeTokens: 0, lastCompletedDate: "2026-11-27" },
+      "2026-11-28"
+    );
+    expect(satBonus.currentStreak).toBe(6);
+
+    // 5. Apollo avoids guilty "sad" mood on Saturday (6) & Sunday (0) evenings, keeps "sad" on weekdays (1)
+    expect(
+      computeApolloState({ currentStreak: 5, longestStreak: 5, completedToday: false, localHour: 21, dayOfWeek: 6 })
+    ).toBe("fire");
+    expect(
+      computeApolloState({ currentStreak: 0, longestStreak: 0, completedToday: false, localHour: 21, dayOfWeek: 0 })
+    ).toBe("idle");
+    expect(
+      computeApolloState({ currentStreak: 5, longestStreak: 5, completedToday: false, localHour: 21, dayOfWeek: 1 })
+    ).toBe("sad");
+
+    // 6. Push sweep suppresses streak_warning on Saturday (2026-11-28 21:00 SP -> 2026-11-29T00:00Z)
+    const enqueueSpy = vi.spyOn(pushQueueModule, "enqueuePushNotification").mockResolvedValue(null);
+    mockQuery.mockReset();
+    mockQuery
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            id: USER_A_ID,
+            display_name: "Pedro",
+            timezone: "America/Sao_Paulo",
+            notification_prefs: { mealReminders: [], streakWarningHour: 21, pushPartnerEvents: true },
+            current_streak: 5,
+            last_completed_date: "2026-11-27",
+          },
+        ],
+      })
+      .mockResolvedValue({ rows: [] });
+    const satSweep = await runHourlyNotificationCheck(new Date("2026-11-29T00:05:00.000Z")); // 2026-11-28 21:05 SP (Sat)
+    expect(satSweep.streakWarningsQueued).toBe(0);
+
+    // Weekday Monday (2026-11-30 21:05 SP -> 2026-12-01T00:05Z) still queues streak_warning
+    mockQuery.mockReset();
+    mockQuery
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            id: USER_A_ID,
+            display_name: "Pedro",
+            timezone: "America/Sao_Paulo",
+            notification_prefs: { mealReminders: [], streakWarningHour: 21, pushPartnerEvents: true },
+            current_streak: 5,
+            last_completed_date: "2026-11-27",
+          },
+        ],
+      })
+      .mockResolvedValueOnce({ rows: [{ weekly_free_meals_limit: 1, total_active_slots: 4 }] })
+      .mockResolvedValueOnce({ rows: [{ logged_slots: 0, free_meals_today: 0 }] })
+      .mockResolvedValueOnce({ rows: [{ free_meals_week: 0 }] })
+      .mockResolvedValueOnce({ rows: [{ scheduled_count: 1 }] })
+      .mockResolvedValueOnce({ rows: [{ finished_count: 0 }] })
+      .mockResolvedValue({ rows: [] });
+    const monSweep = await runHourlyNotificationCheck(new Date("2026-12-01T00:05:00.000Z"));
+    expect(monSweep.streakWarningsQueued).toBe(1);
+    expect(enqueueSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "streak_warning", userId: USER_A_ID })
+    );
+    enqueueSpy.mockRestore();
   });
 });
