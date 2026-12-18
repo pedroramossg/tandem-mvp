@@ -24,7 +24,7 @@ vi.mock("@/lib/cache/redis", () => ({
   getRedis: () => null,
 }));
 
-import { FOOD_CATEGORIES, FOOD_SOURCES } from "../src/lib/diet/food-taxonomy";
+import { FOOD_CATEGORIES } from "../src/lib/diet/food-taxonomy";
 import { getRequestSignals, signAccessToken } from "../src/lib/security/session";
 import { GET as foodsGet, POST as foodsPost } from "../src/app/api/diet/foods/route";
 import { POST as publicWaterPost } from "../src/app/api/water/logs/route";
@@ -175,9 +175,9 @@ describe("Foods taxonomy (migration 009)", () => {
     return [...block.matchAll(/'([^']+)'/g)].map((m) => m[1]);
   }
 
-  it("keeps the API taxonomy identical to the database constraints", () => {
+  // foods_source_check was replaced in migration 011; see foods-catalog.test.ts.
+  it("keeps the API categories identical to the database constraint", () => {
     expect(checkValues("foods_category_check").sort()).toEqual([...FOOD_CATEGORIES].sort());
-    expect(checkValues("foods_source_check").sort()).toEqual([...FOOD_SOURCES].sort());
   });
 
   function userRequest(url: string, init: { method?: string; body?: string } = {}) {

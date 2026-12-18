@@ -20,6 +20,7 @@ export type FoodCategory = (typeof FOOD_CATEGORIES)[number];
 export const FOOD_SOURCES = [
   "seed",
   "taco",
+  "ibge",
   "openfoodfacts",
   "photo_scan",
   "manual",

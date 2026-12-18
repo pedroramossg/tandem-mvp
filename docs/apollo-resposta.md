@@ -3,10 +3,11 @@
 | # | Pedido | Situação |
 | --- | --- | --- |
 | 1 | Migration 009 em `foods` | Aplicada em produção |
-| 2 | App aceitar categoria desconhecida | Resolvido. **TACO e Open Food Facts podem ser carregados** |
+| 2 | App aceitar categoria desconhecida | Resolvido. Open Food Facts pode ser carregado |
 | 3 | Escritas com feed, streak e push | Caminho A: `/api/internal/apollo/*` |
 | 4 | Role, schema `apollo` e `vector` | Script pronto, rodado à mão pelo Tandem: `scripts/sql/apollo_role.sql` |
 | 5 | Um casal por usuário em `couples` | Migration `sql/010_couples_one_per_user.sql` e ajuste no aceite de convite |
+| 6 | Catálogo de alimentos | Migration `sql/011_foods_taco_ibge.sql`. **Não carreguem a TACO: ela já vem pronta** |
 
 ## 1. Migration 009
 
@@ -87,6 +88,30 @@ Duas diferenças em relação ao que vocês sugeriram:
 
 - **`meal_logs.couple_id` e `workout_sessions.couple_id` agora podem ser nulos.** Antes, apagar a linha de `couples` apagava junto refeições e treinos. Agora o registro fica e só o `couple_id` vira nulo. Leiam o histórico por `user_id`.
 - **O convite pendente não é apagado se tiver posts no feed ou treinos de casal.** Nesse caso o app responde `409`, como antes, para não perder esse conteúdo.
+
+## 6. Catálogo de alimentos (migration 011)
+
+São 1.845 alimentos globais de fontes oficiais, além de 6 cadastrados pelo Tandem (`source = 'seed'`):
+
+| `source` | Linhas | Origem |
+| --- | --- | --- |
+| `taco` | 593 | TACO, 4ª edição (NEPA/Unicamp, 2011) |
+| `ibge` | 1.252 | Tabelas de Composição Nutricional, POF 2008-2009 (IBGE). Inclui receitas, lanches, sucos e carnes por modo de preparo |
+
+Colunas novas em `foods`:
+
+- `source_code`: código na fonte, único (`taco-410`, `ibge-7800401-5`). Usem para saber se um alimento já existe.
+- `source_group`: grupo original da fonte, mais fino que `category` (ex.: "Leguminosas e derivados", "Pescados e frutos do mar").
+- `nutrients_per_100g`: JSON com minerais, vitaminas, colesterol, ácidos graxos e aminoácidos. A unidade está no fim de cada chave (`iron_mg`, `vitamin_b12_mcg`). **Chave ausente quer dizer que a fonte não informa, não que o valor seja zero.**
+
+Cuidados ao usar:
+
+- Quando a TACO e o IBGE têm o mesmo alimento com energia parecida, ficou só o da TACO. Em caso de dúvida entre dois, prefiram `taco`: são análises de alimentos brasileiros. Boa parte dos valores do IBGE vem de uma base americana.
+- No IBGE, `sodium_mg_per_100g` de carnes não conta o sal do preparo. Ele está em `added_sodium_mg`, dentro do JSON.
+- Em bebidas alcoólicas, as calorias não fecham com os macros porque vêm do álcool.
+- A TACO não publica energia e macros de quatro alimentos. Leite integral, leite desnatado e iogurte com sabor vieram do IBGE. "Coco verde, cru" (nº 591) ficou de fora por falta de valor confiável.
+- Os 31 alimentos antigos mantiveram `id` e `default_grams`, mas 25 receberam valores oficiais. Se vocês guardaram embeddings ou cópias deles, refaçam. Nos novos, `default_grams` é 100, não uma porção típica.
+- Ao exibir os dados, citem a fonte: TACO (NEPA/Unicamp) ou IBGE.
 
 ## Respostas às perguntas
 

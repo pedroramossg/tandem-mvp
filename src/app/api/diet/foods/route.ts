@@ -222,6 +222,16 @@ export async function GET(req: NextRequest) {
         (owner_user_id IS NOT NULL) DESC,
         is_favorite DESC,
         is_recurring DESC,
+        ($7::text <> '' AND (
+          immutable_unaccent(LOWER(name)) = immutable_unaccent(LOWER($7::text))
+          OR EXISTS (
+            SELECT 1
+            FROM unnest(aliases) AS a
+            WHERE immutable_unaccent(LOWER(a)) = immutable_unaccent(LOWER($7::text))
+          )
+        )) DESC,
+        ($7::text <> ''
+          AND immutable_unaccent(LOWER(name)) LIKE immutable_unaccent(LOWER($7::text)) || '%') DESC,
         name ASC
       LIMIT $8
       `,
