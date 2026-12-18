@@ -2,6 +2,11 @@ import type { NextRequest } from "next/server";
 import { z } from "zod";
 import { query } from "@/lib/db/pool";
 import {
+  FOOD_CATEGORIES,
+  type FoodCategory,
+  type FoodSource,
+} from "@/lib/diet/food-taxonomy";
+import {
   applyRefreshedCookies,
   authenticateRequest,
   jsonNoStore,
@@ -16,23 +21,6 @@ import {
   toNullableNumber,
   uuidSchema,
 } from "@/lib/tracking/helpers";
-
-const FOOD_CATEGORIES = [
-  "Frutas",
-  "Carboidratos",
-  "Proteínas",
-  "Laticínios",
-  "Gorduras",
-  "Personalizado",
-] as const;
-
-const FOOD_SOURCES = [
-  "seed",
-  "taco",
-  "openfoodfacts",
-  "photo_scan",
-  "manual",
-] as const;
 
 const foodIngredientSchema = z
   .object({
@@ -102,10 +90,10 @@ interface FoodRow {
   couple_id: string | null;
   name: string;
   aliases: string[] | null;
-  category: (typeof FOOD_CATEGORIES)[number];
+  category: FoodCategory;
   brand: string | null;
   barcode: string | null;
-  source: (typeof FOOD_SOURCES)[number];
+  source: FoodSource;
   default_grams: string | number;
   serving_label: string | null;
   kcal_per_100g: string | number;
@@ -175,7 +163,7 @@ export async function GET(req: NextRequest) {
 
   if (
     categoryParam &&
-    !FOOD_CATEGORIES.includes(categoryParam as (typeof FOOD_CATEGORIES)[number])
+    !FOOD_CATEGORIES.includes(categoryParam as FoodCategory)
   ) {
     return applyRefreshedCookies(
       jsonNoStore({ error: "Invalid food category filter" }, 400),
@@ -222,12 +210,12 @@ export async function GET(req: NextRequest) {
       AND ($6::boolean = FALSE OR is_favorite = TRUE)
       AND (
         $7::text = ''
-        OR LOWER(name) LIKE '%' || LOWER($7::text) || '%'
-        OR LOWER(COALESCE(brand, '')) LIKE '%' || LOWER($7::text) || '%'
+        OR immutable_unaccent(LOWER(name)) LIKE '%' || immutable_unaccent(LOWER($7::text)) || '%'
+        OR immutable_unaccent(LOWER(COALESCE(brand, ''))) LIKE '%' || immutable_unaccent(LOWER($7::text)) || '%'
         OR EXISTS (
           SELECT 1
           FROM unnest(aliases) AS a
-          WHERE LOWER(a) LIKE '%' || LOWER($7::text) || '%'
+          WHERE immutable_unaccent(LOWER(a)) LIKE '%' || immutable_unaccent(LOWER($7::text)) || '%'
         )
       )
       ORDER BY

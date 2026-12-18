@@ -375,6 +375,10 @@ export function DietSearchFoodSheet({
                 </button>
               </div>
             )}
+
+            <p className="px-4 text-center text-[12px] text-[var(--text-secondary)]">
+              Dados de produtos industrializados: Open Food Facts (licença ODbL)
+            </p>
           </motion.div>
         )}
 

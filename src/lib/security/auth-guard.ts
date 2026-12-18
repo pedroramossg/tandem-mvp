@@ -8,6 +8,7 @@ import {
   type AvatarRingColorId,
 } from "@/lib/theme/appearance";
 import { redactSensitive, writeAuditLog } from "./logger";
+import { getServiceAuth } from "./service-context";
 import {
   ACCESS_COOKIE_NAME,
   NO_STORE_HEADERS,
@@ -28,7 +29,7 @@ export interface AuthContext {
   userId: string;
   coupleId: string | null;
   sessionId: string;
-  authMethod?: "cookie" | "bearer";
+  authMethod?: "cookie" | "bearer" | "service";
   refreshedCookies?: {
     accessToken: string;
     refreshToken?: string;
@@ -517,6 +518,11 @@ export async function detachUserFromCouple(
  * signal binding. Throws `AuthError` (401) on failure.
  */
 export async function requireAuth(req: Request): Promise<AuthContext> {
+  const serviceAuth = getServiceAuth(req);
+  if (serviceAuth) {
+    return serviceAuth;
+  }
+
   const bearerToken = extractBearerToken(req);
   if (bearerToken !== null) {
     const checked = verifyAccessTokenDetailed(bearerToken);

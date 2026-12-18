@@ -1,3 +1,4 @@
+import type { FoodCategory } from "@/lib/diet/food-taxonomy";
 import { computeOptionMacros } from "@/lib/diet/macro-analyzer";
 import type { MealSlotItem } from "@/lib/types/app";
 
@@ -5,7 +6,7 @@ export interface FoodCatalogItem {
   id: string;
   name: string;
   aliases: string[];
-  category: "Frutas" | "Carboidratos" | "Proteínas" | "Laticínios" | "Gorduras" | "Personalizado";
+  category: FoodCategory;
   defaultGrams: number;
   kcalPer100g: number;
   proteinPer100g: number;
