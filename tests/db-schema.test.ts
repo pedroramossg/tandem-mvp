@@ -52,6 +52,35 @@ describe("Database schema & transaction wrapper", () => {
     expect(sql).toContain("gen_random_uuid()");
   });
 
+  it("defines 008 tracking tables (goals, body measurements, foods, shopping, couple workouts) and TACO seed", () => {
+    const sql = fs.readFileSync(
+      path.join(process.cwd(), "sql/008_tracking_goals_foods_shopping_couple_workouts.sql"),
+      "utf8"
+    );
+    for (const table of [
+      "user_goals",
+      "body_measurements",
+      "foods",
+      "shopping_items",
+      "couple_workouts",
+    ]) {
+      expect(sql).toContain(`CREATE TABLE IF NOT EXISTS ${table}`);
+    }
+
+    for (const indexName of [
+      "idx_user_goals_user_created",
+      "idx_body_measurements_user_date",
+      "idx_foods_barcode",
+      "idx_shopping_items_couple_checked",
+      "idx_couple_workouts_couple_date",
+      "idx_workout_sessions_couple_partner",
+    ]) {
+      expect(sql).toContain(indexName);
+    }
+
+    expect(sql).toContain("ON CONFLICT (slug) DO NOTHING");
+  });
+
   it("contains zero SELECT * queries across sql/ and src/", () => {
     const roots = ["sql", "src"];
     const matches: string[] = [];

@@ -32,6 +32,8 @@ const createMealLogSchema = z
   .object({
     slotId: z.string().uuid().nullable().optional(),
     optionId: z.string().uuid().nullable().optional(),
+    foodId: z.string().uuid().nullable().optional(),
+    grams: z.number().gt(0).max(5000).nullable().optional(),
     customTitle: z.string().trim().min(1).max(160).nullable().optional(),
     isFreeMeal: z.boolean().optional().default(false),
     photoUrl: z.string().trim().min(1).max(300).nullable().optional(),
@@ -53,10 +55,14 @@ const createMealLogSchema = z
   .refine(
     (data) =>
       Boolean(
-        data.slotId || data.optionId || data.customTitle || data.isFreeMeal
+        data.slotId ||
+          data.optionId ||
+          data.foodId ||
+          data.customTitle ||
+          data.isFreeMeal
       ),
     {
-      message: "Must specify slotId, optionId, customTitle, or isFreeMeal",
+      message: "Must specify slotId, optionId, foodId, customTitle, or isFreeMeal",
     }
   );
 
@@ -576,8 +582,71 @@ export async function POST(req: NextRequest) {
         });
       }
 
+      let resolvedFoodTitle: string | null = null;
+      let resolvedFoodGrams: number | null = parsed.data.grams ?? null;
+      let resolvedFoodMacros:
+        | { calories: number; proteinG: number; carbsG: number; fatG: number }
+        | null = null;
+
+      if (parsed.data.foodId) {
+        const foodRes = await tx.query<{
+          id: string;
+          owner_user_id: string | null;
+          couple_id: string | null;
+          name: string;
+          default_grams: string | number;
+          kcal_per_100g: string | number;
+          protein_per_100g: string | number;
+          carbs_per_100g: string | number;
+          fat_per_100g: string | number;
+        }>(
+          `
+          SELECT
+            id,
+            owner_user_id,
+            couple_id,
+            name,
+            default_grams,
+            kcal_per_100g,
+            protein_per_100g,
+            carbs_per_100g,
+            fat_per_100g
+          FROM foods
+          WHERE id = $1
+          LIMIT 1
+          `,
+          [parsed.data.foodId]
+        );
+        const foodRow = foodRes.rows[0];
+        if (!foodRow) {
+          return { ok: false, status: 404, error: "Food not found" };
+        }
+        const canUseFood =
+          foodRow.owner_user_id === null ||
+          foodRow.owner_user_id === auth.userId ||
+          foodRow.couple_id === coupleId;
+        if (!canUseFood) {
+          return { ok: false, status: 403, error: "Forbidden" };
+        }
+
+        const grams =
+          parsed.data.grams ?? (Number(foodRow.default_grams) || 100);
+        const factor = grams / 100;
+        resolvedFoodTitle = foodRow.name;
+        resolvedFoodGrams = Math.round(grams * 100) / 100;
+        resolvedFoodMacros = {
+          calories: Math.round(Number(foodRow.kcal_per_100g) * factor),
+          proteinG:
+            Math.round(Number(foodRow.protein_per_100g) * factor * 10) / 10,
+          carbsG:
+            Math.round(Number(foodRow.carbs_per_100g) * factor * 10) / 10,
+          fatG: Math.round(Number(foodRow.fat_per_100g) * factor * 10) / 10,
+        };
+      }
+
       const customTitle =
         parsed.data.customTitle ??
+        resolvedFoodTitle ??
         (parsed.data.isFreeMeal && !optionTitle ? "Refeição Livre" : null);
       const idempotencyKey = parsed.data.idempotencyKey ?? null;
 
@@ -693,6 +762,35 @@ export async function POST(req: NextRequest) {
 
       if (!row) {
         throw new Error("Failed to persist meal log");
+      }
+
+      const persistedMacros = parsed.data.macros ?? resolvedFoodMacros;
+      if (
+        !deduplicated &&
+        (parsed.data.foodId || resolvedFoodGrams !== null || persistedMacros)
+      ) {
+        await tx.query(
+          `
+          UPDATE meal_logs
+          SET
+            food_id = $2,
+            grams = $3,
+            calories = $4,
+            protein_g = $5,
+            carbs_g = $6,
+            fat_g = $7
+          WHERE id = $1
+          `,
+          [
+            row.id,
+            parsed.data.foodId ?? null,
+            resolvedFoodGrams,
+            persistedMacros ? Math.round(persistedMacros.calories) : null,
+            persistedMacros ? persistedMacros.proteinG : null,
+            persistedMacros ? persistedMacros.carbsG : null,
+            persistedMacros ? persistedMacros.fatG : null,
+          ]
+        );
       }
 
       let pendingFeedPost: {

@@ -92,6 +92,8 @@ const createWorkoutSessionSchema = z
     notes: z.string().trim().max(1000).nullable().optional(),
     shareToFeed: z.boolean().optional().default(false),
     caption: z.string().trim().max(500).nullable().optional(),
+    withPartner: z.boolean().optional().default(false),
+    coupleWorkoutId: z.string().uuid().nullable().optional(),
     sets: z.array(workoutSetInputSchema).max(200).optional().default([]),
   })
   .strict()
@@ -749,6 +751,108 @@ export async function POST(req: NextRequest) {
         insertedSetsRows = insertedSets.rows;
       }
 
+      let linkedCoupleWorkoutId: string | null = null;
+      let trainedWithPartner = false;
+      if (parsed.data.withPartner || parsed.data.coupleWorkoutId) {
+        const coupleRes = await tx.query<{
+          partner_a_id: string;
+          partner_b_id: string | null;
+        }>(
+          `
+          SELECT partner_a_id, partner_b_id
+          FROM couples
+          WHERE id = $1
+            AND (partner_a_id = $2 OR partner_b_id = $2)
+          LIMIT 1
+          `,
+          [coupleId, auth.userId]
+        );
+        const cRow = coupleRes.rows[0];
+        const partnerUserId = cRow
+          ? cRow.partner_a_id === auth.userId
+            ? cRow.partner_b_id
+            : cRow.partner_a_id
+          : null;
+
+        if (parsed.data.coupleWorkoutId) {
+          const cwRes = await tx.query<{ id: string; couple_id: string }>(
+            `SELECT id, couple_id FROM couple_workouts WHERE id = $1 LIMIT 1`,
+            [parsed.data.coupleWorkoutId]
+          );
+          const cw = cwRes.rows[0];
+          if (!cw || cw.couple_id !== coupleId) {
+            return { ok: false, status: 403, error: "Forbidden" };
+          }
+          await tx.query(
+            `
+            UPDATE couple_workouts
+            SET
+              partner_session_id = COALESCE(partner_session_id, $2),
+              combined_volume_kg = combined_volume_kg + $3,
+              status = 'completed',
+              finished_at = COALESCE(finished_at, $4),
+              updated_at = NOW()
+            WHERE id = $1
+            `,
+            [cw.id, sessionRow.id, totalVolumeKg, finishedAtDate.toISOString()]
+          );
+          linkedCoupleWorkoutId = cw.id;
+          trainedWithPartner = true;
+        } else {
+          const cwInsert = await tx.query<{ id: string }>(
+            `
+            INSERT INTO couple_workouts (
+              couple_id,
+              initiator_user_id,
+              partner_user_id,
+              modality,
+              title,
+              status,
+              workout_date,
+              started_at,
+              finished_at,
+              duration_seconds,
+              combined_volume_kg,
+              initiator_session_id,
+              notes
+            )
+            VALUES ($1, $2, $3, $4, $5, 'completed', $6::date, $7, $8, $9, $10, $11, $12)
+            RETURNING id
+            `,
+            [
+              coupleId,
+              auth.userId,
+              partnerUserId,
+              modality,
+              parsed.data.title,
+              todayInfo.localDate,
+              startedAtDate.toISOString(),
+              finishedAtDate.toISOString(),
+              durationSeconds,
+              totalVolumeKg,
+              sessionRow.id,
+              parsed.data.notes ?? null,
+            ]
+          );
+          linkedCoupleWorkoutId = cwInsert.rows[0]?.id ?? null;
+          trainedWithPartner = true;
+        }
+
+        if (linkedCoupleWorkoutId) {
+          await tx.query(
+            `
+            UPDATE workout_sessions
+            SET
+              couple_workout_id = $2,
+              trained_with_partner = TRUE,
+              partner_user_id = $3
+            WHERE id = $1
+            `,
+            [sessionRow.id, linkedCoupleWorkoutId, partnerUserId]
+          );
+        }
+      }
+
       let pendingFeedPost: {
         postId: string;
         partnerId: string | null;
@@ -817,6 +921,8 @@ export async function POST(req: NextRequest) {
               modality,
               details: normalizedDetails,
               exercises,
+              withPartner: trainedWithPartner,
+              coupleWorkoutId: linkedCoupleWorkoutId,
               notes: parsed.data.notes ?? null,
             }),
           ]
@@ -928,6 +1034,12 @@ export async function POST(req: NextRequest) {
           totalVolumeKg: Number(sessionRow.total_volume_kg),
           photoUrl: sessionRow.photo_url,
           notes: sessionRow.notes,
+          ...(trainedWithPartner
+            ? {
+                withPartner: true,
+                coupleWorkoutId: linkedCoupleWorkoutId,
+              }
+            : {}),
         },
         sets: insertedSetsRows.map((s) => ({
           id: s.id,
