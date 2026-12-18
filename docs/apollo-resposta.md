@@ -2,16 +2,15 @@
 
 | # | Pedido | Situação |
 | --- | --- | --- |
-| 1 | Migration 009 em `foods` | Pronta: `sql/009_foods_categories_search.sql` |
-| 2 | App aceitar categoria desconhecida | API pronta. iOS pendente (ver abaixo) |
+| 1 | Migration 009 em `foods` | Aplicada em produção |
+| 2 | App aceitar categoria desconhecida | Resolvido. **TACO e Open Food Facts podem ser carregados** |
 | 3 | Escritas com feed, streak e push | Caminho A: `/api/internal/apollo/*` |
-| 4 | Role, schema `apollo` e `vector` | Script pronto, rodado à mão: `scripts/sql/apollo_role.sql` |
-
-**Antes de carregar TACO e Open Food Facts**, esperem a migration 009 em produção e a confirmação do pedido 2 no iOS.
+| 4 | Role, schema `apollo` e `vector` | Script pronto, rodado à mão pelo Tandem: `scripts/sql/apollo_role.sql` |
+| 5 | Um casal por usuário em `couples` | Migration `sql/010_couples_one_per_user.sql` e ajuste no aceite de convite |
 
 ## 1. Migration 009
 
-Segue o SQL sugerido. Ela também corrige os 4 alimentos da pergunta 4, então vocês não precisam fazer isso. A busca de `GET /api/diet/foods` passou a ignorar acentos em nome, marca e apelidos.
+Segue o SQL sugerido. Ela também corrige os 4 alimentos que não são da TACO, então vocês não precisam fazer isso. A busca de `GET /api/diet/foods` passou a ignorar acentos em nome, marca e apelidos.
 
 Para usar o índice de nome, a consulta precisa repetir a expressão exata:
 
@@ -24,7 +23,7 @@ O índice em `aliases` só atende busca exata (`aliases @> ARRAY['frango']`), n�
 ## 2. Categoria desconhecida
 
 - Hoje, nem o PWA nem o iOS leem a tabela `foods`: a busca dos dois usa um catálogo fixo no código. A carga não quebra o app, mas **os alimentos novos também não aparecem na busca** até ela ser ligada à API.
-- O enum `FoodCategory` do iOS ainda é estrito. O fallback precisa entrar antes de o app passar a ler `/api/diet/foods`.
+- O app iOS ainda não foi lançado, então não há versões antigas para proteger. O código em desenvolvimento já trata categoria desconhecida como `Personalizado`.
 - Ícones e cores das categorias novas e o selo de `ai_estimate` ficam para quando a busca usar a API. Hoje não há tela que mostre esses dados.
 - O crédito ao Open Food Facts já aparece na busca de alimentos do PWA. Falta no iOS.
 
@@ -78,12 +77,29 @@ O script cria o role sem senha, e ele só consegue entrar depois que o dono do b
 
 As permissões são por tabela, não por usuário: o role consegue alterar dados de qualquer pessoa e também os alimentos globais. Filtrar por `user_id` em toda consulta é responsabilidade do Apollo.
 
+O `GRANT apollo_app TO CURRENT_USER`, necessário a partir do Postgres 16, já está no script. Quando receberem a conexão do `apollo_app`, parem de usar o role `pippo` no serviço.
+
+## 5. Um casal por usuário
+
+A migration 010 cria os dois índices únicos sugeridos. Quem tem um convite pendente e aceita o de outra pessoa agora troca um pelo outro na mesma transação. Para gerar outro código, o app já reaproveitava a linha existente.
+
+Duas diferenças em relação ao que vocês sugeriram:
+
+- **`meal_logs.couple_id` e `workout_sessions.couple_id` agora podem ser nulos.** Antes, apagar a linha de `couples` apagava junto refeições e treinos. Agora o registro fica e só o `couple_id` vira nulo. Leiam o histórico por `user_id`.
+- **O convite pendente não é apagado se tiver posts no feed ou treinos de casal.** Nesse caso o app responde `409`, como antes, para não perder esse conteúdo.
+
 ## Respostas às perguntas
 
-**1. Casal desfeito.** Se havia parceiro, a linha continua: quem fica vira `partner_a_id`, `partner_b_id` volta a nulo, o streak do casal zera e um novo convite é gerado. Se a pessoa estava sozinha na linha, ela é apagada. O app não deixa ninguém estar em duas linhas, mas o banco não garante isso. Um índice único simples não cobre o caso de a pessoa ser A em uma linha e B em outra; seria preciso um trigger ou uma tabela de membros. Por ora, não mudamos nada.
+**1. Casal desfeito.** Se havia parceiro, a linha continua: quem fica vira `partner_a_id`, `partner_b_id` volta a nulo, o streak do casal zera e um novo convite é gerado. Se a pessoa estava sozinha na linha, ela é apagada.
 
-**2. Usuário solo.** Quem não tem linha em `couples` não consegue registrar refeição nem treino: o app responde `403`, e o Apollo recebe o mesmo. Água, metas, medidas e compras funcionam. Quem criou um convite ainda não aceito já tem `couple_id` e consegue registrar tudo. O Apollo deve tratar o `403` sugerindo criar o convite do casal.
+**Não usem só o `couple_id` para o chat do casal.** A mesma linha pode receber um novo parceiro depois, que veria as conversas do casal anterior. Guardem em cada conversa os dois participantes e só mostrem quando forem os dois atuais. O schema `apollo` também não deve depender de a linha de `couples` continuar existindo.
+
+**2. Usuário solo.** A migration 010 não muda esta regra: quem não tem linha em `couples` não consegue registrar refeição nem treino: o app responde `403`, e o Apollo recebe o mesmo. Água, metas, medidas e compras funcionam. Quem criou um convite ainda não aceito já tem `couple_id` e consegue registrar tudo. O Apollo deve tratar o `403` sugerindo criar o convite do casal.
 
 **3. Cookie no Web/PWA.** `tandem_access` é gravado sem `Domain`, com `Path=/`, `HttpOnly` e `SameSite=Lax`. Ele só vai para o host exato do app, e um subdomínio não o recebe. O CSP (`connect-src 'self'`) também bloqueia chamadas do navegador a outro host. Recomendamos servir o Apollo em `/apollo` no mesmo host, com um rewrite no Next. Para configurar, precisamos da URL do serviço.
 
-**4. Slugs.** Nenhuma tela usa `foods.slug`; a API só o devolve. A migration 009 deixa os quatro como `whey`, `rap10`, `chocolate-70` e `pasta-amendoim`, com `source = 'seed'`. Whey e Rap10 já estavam com a fonte certa.
+**4. Slugs (primeira versão do pedido).** Nenhuma tela usa `foods.slug`; a API só o devolve. A migration 009 deixa os quatro como `whey`, `rap10`, `chocolate-70` e `pasta-amendoim`, com `source = 'seed'`. Whey e Rap10 já estavam com a fonte certa.
+
+**Dia da semana (pergunta 4 da nova versão).** Sim, em `workout_days.day_of_week` o 0 é domingo e o 6 é sábado. Pode ser nulo, quando o treino não tem dia fixo. `meal_slots` não tem dia da semana: as refeições valem para todos os dias.
+
+**Datas do jiu-jitsu (pergunta 5 da nova versão).** Não ficam vazias. `last_promotion_date` e `promoted_on` são `NOT NULL`. Só `last_promotion_date` tem valor padrão, a data atual. Um usuário sem jiu-jitsu configurado não tem linha em `bjj_graduation_profiles`.

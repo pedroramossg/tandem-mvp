@@ -75,7 +75,7 @@ const deleteMealLogSchema = z
 interface MealLogRow {
   id: string;
   user_id: string;
-  couple_id: string;
+  couple_id: string | null;
   slot_id: string | null;
   option_id: string | null;
   custom_title: string | null;

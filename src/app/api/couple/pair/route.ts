@@ -198,14 +198,17 @@ export async function POST(req: NextRequest) {
           };
         }
 
-        return {
-          ok: false,
-          status: 409,
-          error:
-            callerCouple.partner_b_id !== null
-              ? "User is already paired in a couple"
-              : "User already belongs to a couple",
-        };
+        // Joining someone else's couple replaces the caller's own pending invite (below).
+        if (callerCouple.partner_b_id !== null || inviteCodeInput === null) {
+          return {
+            ok: false,
+            status: 409,
+            error:
+              callerCouple.partner_b_id !== null
+                ? "User is already paired in a couple"
+                : "User already belongs to a couple",
+          };
+        }
       }
 
       if (inviteCodeInput === null) {
@@ -316,6 +319,37 @@ export async function POST(req: NextRequest) {
           status: 409,
           error: "Couple is already paired",
         };
+      }
+
+      if (callerCouple) {
+        // Meals and workouts survive the delete (SET NULL); these two would cascade.
+        const contentRes = await tx.query<{ has_shared_content: boolean }>(
+          `
+          SELECT
+            EXISTS (SELECT 1 FROM feed_posts WHERE couple_id = $1)
+            OR EXISTS (SELECT 1 FROM couple_workouts WHERE couple_id = $1)
+              AS has_shared_content
+          `,
+          [callerCouple.id]
+        );
+        if (contentRes.rows[0]?.has_shared_content !== false) {
+          return {
+            ok: false,
+            status: 409,
+            error: "User already belongs to a couple",
+          };
+        }
+
+        await tx.query(`DELETE FROM couples WHERE id = $1`, [callerCouple.id]);
+        await writeAuditLog(
+          {
+            actorUserId: auth.userId,
+            action: "couple.pair.pending_discarded",
+            target: `couple:${callerCouple.id}`,
+            ipHash: signals.ipHash,
+          },
+          tx
+        );
       }
 
       const updated = await tx.query<{

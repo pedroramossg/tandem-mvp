@@ -52,3 +52,8 @@ GRANT INSERT, UPDATE ON
 GRANT DELETE ON shopping_items TO apollo_app;
 
 COMMIT;
+
+-- Check: all three rows must appear
+SELECT 'role' AS item, rolname::text AS value FROM pg_roles WHERE rolname = 'apollo_app'
+UNION ALL SELECT 'schema', nspname::text FROM pg_namespace WHERE nspname = 'apollo'
+UNION ALL SELECT 'vector', extversion FROM pg_extension WHERE extname = 'vector';
