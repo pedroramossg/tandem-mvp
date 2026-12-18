@@ -8,6 +8,7 @@
 | 4 | Role, schema `apollo` e `vector` | Script pronto, rodado à mão pelo Tandem: `scripts/sql/apollo_role.sql` |
 | 5 | Um casal por usuário em `couples` | Migration `sql/010_couples_one_per_user.sql` e ajuste no aceite de convite |
 | 6 | Catálogo de alimentos | Migration `sql/011_foods_taco_ibge.sql`. **Não carreguem a TACO: ela já vem pronta** |
+| 7 | Produtos de marca (Open Food Facts) | Migration `sql/012_foods_openfoodfacts.sql`. **Não carreguem o Open Food Facts do Brasil: ele já vem pronto** |
 
 ## 1. Migration 009
 
@@ -112,6 +113,18 @@ Cuidados ao usar:
 - A TACO não publica energia e macros de quatro alimentos. Leite integral, leite desnatado e iogurte com sabor vieram do IBGE. "Coco verde, cru" (nº 591) ficou de fora por falta de valor confiável.
 - Os 31 alimentos antigos mantiveram `id` e `default_grams`, mas 25 receberam valores oficiais. Se vocês guardaram embeddings ou cópias deles, refaçam. Nos novos, `default_grams` é 100, não uma porção típica.
 - Ao exibir os dados, citem a fonte: TACO (NEPA/Unicamp) ou IBGE.
+
+## 7. Produtos de marca (migration 012)
+
+São 5.101 produtos vendidos no Brasil, do Open Food Facts (`source = 'openfoodfacts'`). Entraram dois grupos: os voltados a proteína (barras, whey, pastas, iogurtes e bebidas proteicas) e os 4.500 mais escaneados. Produtos com rótulo incompleto ou que não fecha as contas (calorias incompatíveis com os macros) ficaram de fora.
+
+- `barcode` está preenchido, é único entre os globais e serve para achar o produto. `brand` traz a marca.
+- `default_grams` é a porção do rótulo quando existe, senão 100.
+- `nutrients_per_100g` só tem `sugars_g`, `saturated_g` e `salt_g`, quando o rótulo informa.
+- Dados dos colaboradores do Open Food Facts, licença **ODbL**: é obrigatório citar a fonte.
+- Produto que não está na lista: `GET /api/diet/foods?barcode=<8 a 14 dígitos>` consulta o Open Food Facts, salva como alimento global e devolve. A segunda consulta já vem do banco. Limite de 30 consultas externas a cada 15 minutos por usuário. Se o Open Food Facts estiver fora do ar ou não conhecer o código, a lista volta vazia.
+- Busca por nome só vale para o que já está no banco. A API de busca do Open Food Facts é limitada e instável, então o Tandem não a usa.
+- A categoria vem das etiquetas do produto e é aproximada. Barras e whey ficam em `Suplementos`. Quando não há etiqueta clara, fica `Industrializados`.
 
 ## Respostas às perguntas
 

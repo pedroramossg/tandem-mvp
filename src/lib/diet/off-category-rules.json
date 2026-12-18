@@ -1,0 +1,14 @@
+{
+  "_comment": "Shared by src/lib/diet/openfoodfacts.ts and scripts/foods/build_off_migration.py. First rule with a matching tag wins. Tags are matched whole: the parent tag en:plant-based-foods-and-beverages is on every plant food and must not mean a drink.",
+  "rules": [
+    { "category": "Suplementos", "tags": ["en:dietary-supplements", "en:bodybuilding-supplements", "en:protein-bars", "en:protein-powders", "en:protein-drinks", "en:whey-proteins", "en:sports-nutrition", "en:creatines", "en:amino-acids", "en:meal-replacements", "en:protein-shakes", "en:protein-snacks"] },
+    { "category": "Bebidas", "tags": ["en:beverages", "en:sodas", "en:juices-and-nectars", "en:waters", "en:alcoholic-beverages", "en:coffees", "en:teas", "en:energy-drinks", "en:beers", "en:wines", "en:plant-based-milks"] },
+    { "category": "Laticínios", "tags": ["en:dairies", "en:milks", "en:yogurts", "en:cheeses", "en:creams", "en:butters", "en:fermented-milk-products", "en:dairy-desserts"] },
+    { "category": "Doces", "tags": ["en:chocolates", "en:candies", "en:confectioneries", "en:biscuits-and-cakes", "en:biscuits", "en:cakes", "en:desserts", "en:sweet-snacks", "en:ice-creams-and-sorbets", "en:sugars", "en:cocoa-and-its-products", "en:spreads-sweet", "en:honeys", "en:jams"] },
+    { "category": "Proteínas", "tags": ["en:meats-and-their-products", "en:meats", "en:fishes-and-their-products", "en:fishes", "en:seafood", "en:eggs", "en:poultries", "en:sausages", "en:hams", "en:prepared-meats", "en:canned-fishes", "en:meat-alternatives"] },
+    { "category": "Pratos prontos", "tags": ["en:meals", "en:pizzas-pies-and-quiches", "en:sandwiches", "en:soups", "en:dishes", "en:frozen-ready-made-meals"] },
+    { "category": "Verduras e legumes", "tags": ["en:fruits-and-vegetables-based-foods", "en:fruits", "en:vegetables", "en:legumes", "en:salads", "en:canned-vegetables", "en:pulses"] },
+    { "category": "Carboidratos", "tags": ["en:cereals-and-potatoes", "en:cereals-and-their-products", "en:breads", "en:pastas", "en:rices", "en:flours", "en:breakfast-cereals", "en:noodles", "en:potatoes"] },
+    { "category": "Gorduras", "tags": ["en:fats", "en:oils", "en:nuts", "en:nut-butters", "en:peanut-butters"] }
+  ]
+}

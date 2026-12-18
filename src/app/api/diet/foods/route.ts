@@ -11,6 +11,7 @@ import {
   authenticateRequest,
   jsonNoStore,
 } from "@/lib/security/auth-guard";
+import { BARCODE_RE, fetchOpenFoodFactsProduct } from "@/lib/diet/openfoodfacts";
 import { csrfForbiddenResponse, verifyCsrf } from "@/lib/security/csrf";
 import { redactSensitive } from "@/lib/security/logger";
 import { parseJsonBody } from "@/lib/security/schemas";
@@ -138,6 +139,44 @@ function serializeFood(row: FoodRow) {
   };
 }
 
+const FOOD_COLUMNS = `id, slug, owner_user_id, couple_id, name, aliases, category, brand, barcode,
+  source, default_grams, serving_label, kcal_per_100g, protein_per_100g, carbs_per_100g,
+  fat_per_100g, fiber_per_100g, sodium_mg_per_100g, is_recurring, is_favorite,
+  ingredients_json, created_at, updated_at`;
+
+/**
+ * Unknown barcode: ask Open Food Facts once and keep the product as a global
+ * food, so the next person (and Apollo) finds it without another request.
+ */
+async function importOpenFoodFactsProduct(barcode: string): Promise<FoodRow[]> {
+  const food = await fetchOpenFoodFactsProduct(barcode);
+  if (!food) return [];
+  const inserted = await query<FoodRow>(
+    `
+    INSERT INTO foods (
+      slug, source_code, owner_user_id, couple_id, name, brand, barcode, category, source,
+      default_grams, serving_label, kcal_per_100g, protein_per_100g, carbs_per_100g,
+      fat_per_100g, fiber_per_100g, sodium_mg_per_100g
+    )
+    VALUES ($1, $1, NULL, NULL, $2, $3, $4, $5, 'openfoodfacts', $6, $7, $8, $9, $10, $11, $12, $13)
+    ON CONFLICT DO NOTHING
+    RETURNING ${FOOD_COLUMNS}
+    `,
+    [
+      food.slug, food.name, food.brand, food.barcode, food.category, food.defaultGrams,
+      food.servingLabel, food.kcalPer100g, food.proteinPer100g, food.carbsPer100g,
+      food.fatPer100g, food.fiberPer100g, food.sodiumMgPer100g,
+    ]
+  );
+  if (inserted.rows.length > 0) return inserted.rows;
+  // Another request saved it first.
+  const existing = await query<FoodRow>(
+    `SELECT ${FOOD_COLUMNS} FROM foods WHERE barcode = $1 AND owner_user_id IS NULL LIMIT 1`,
+    [barcode]
+  );
+  return existing.rows;
+}
+
 export async function GET(req: NextRequest) {
   const authResult = await authenticateRequest(req);
   if (!authResult.ok) {
@@ -151,6 +190,12 @@ export async function GET(req: NextRequest) {
   const categoryParam = searchParams.get("category")?.trim() ?? "";
   const recurringOnly = searchParams.get("recurring") === "true";
   const favoritesOnly = searchParams.get("favorites") === "true";
+  if (barcode && !BARCODE_RE.test(barcode)) {
+    return applyRefreshedCookies(
+      jsonNoStore({ error: "Invalid barcode (expected 8 to 14 digits)" }, 400),
+      auth
+    );
+  }
   const rawLimit = searchParams.get("limit");
   const limitNum = rawLimit ? Number(rawLimit) : 60;
 
@@ -247,7 +292,21 @@ export async function GET(req: NextRequest) {
       ]
     );
 
-    const foods = res.rows.map(serializeFood);
+    let rows = res.rows;
+    if (barcode && rows.length === 0 && !q) {
+      const limited = await enforceRouteRateLimit(
+        `rl:diet:off:${auth.userId}`,
+        30,
+        900,
+        "diet_foods_off_ratelimit_error",
+        "Too many barcode lookups, please wait",
+        auth
+      );
+      if (limited) return limited;
+      rows = await importOpenFoodFactsProduct(barcode);
+    }
+
+    const foods = rows.map(serializeFood);
     return applyRefreshedCookies(
       jsonNoStore(
         {
